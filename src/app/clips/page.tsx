@@ -3,14 +3,7 @@
 import { useState } from "react";
 import { ClipPlayer } from "@/components/clip-player";
 import { Button, ConfirmButton, ErrorNote, Field, inputStyle, PageTitle } from "@/components/ui";
-import {
-  deleteClip,
-  reviewClip,
-  useActivities,
-  useClips,
-  usePeople,
-  type Clip,
-} from "@/lib/api";
+import { deleteClip, reviewClip, useActivities, useClips, usePeople, type Clip } from "@/lib/api";
 
 const STATES = { all: "All clips", used: "Used", unused: "Not used" };
 
@@ -39,7 +32,7 @@ export default function Clips() {
 
   return (
     <>
-      <PageTitle hint="Check that the landmarks follow the body. Clips marked as used will be used for training.">
+      <PageTitle hint="Check that the landmarks follow the body. Clips marked as used will be used for training, or for testing if someone is copying.">
         Clips
       </PageTitle>
       <ErrorNote error={error ?? loadError} />
@@ -105,7 +98,8 @@ export default function Clips() {
                   >
                     <span className="flex justify-between gap-3">
                       <span className="truncate font-medium">
-                        {clip.person}, {clip.activity}
+                        {clip.person}
+                        {clip.copying && ` copying ${clip.copying}`}, {clip.activity}
                       </span>
                       <Status clip={clip} />
                     </span>

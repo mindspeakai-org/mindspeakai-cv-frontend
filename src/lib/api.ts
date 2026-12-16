@@ -12,6 +12,8 @@ export type Clip = {
   activity_id: number;
   person: string;
   activity: string;
+  copying_id: number | null;
+  copying: string | null; // who they were deliberately copying
   status: "processing" | "ready" | "failed";
   accepted: boolean;
   quality: {
@@ -65,6 +67,9 @@ export type StyleReport = {
       hand_height: number; // shoulder widths above the nose
     }
   >;
+  accused: number; // natural clips wrongly called copying, of `clips`
+  copies: number; // deliberate copies tested
+  copies_caught: number;
   warnings: string[];
 };
 export type ModelStatus = {
@@ -86,6 +91,15 @@ export type LiveReply = {
     person: { id: number; name: string } | null; // from movement alone
     unsure: boolean;
     scores: { name: string; score: number }[];
+  } | null;
+  manner: {
+    kind: "own" | "copying" | "different" | "unclear" | "no_baseline";
+    target: { id: number; name: string } | null; // who they are copying
+    changes: {
+      trait: "hand" | "direction" | "strokes_per_second" | "stroke_length";
+      now: string | number;
+      usual: string | number;
+    }[];
   } | null;
   landmarks: Pose & { width: number; height: number };
 };
@@ -128,8 +142,8 @@ export async function enrolFace(id: number, photos: Blob[]) {
 export const addActivity = (name: string, kind: Activity["kind"]) =>
   change<Activity>("POST", "/activities", { name, kind });
 export const deleteActivity = (id: number) => change("DELETE", `/activities/${id}`);
-export const addSession = (person_id: number, activity_id: number) =>
-  change<Session>("POST", "/sessions", { person_id, activity_id });
+export const addSession = (person_id: number, activity_id: number, copying_id: number | null) =>
+  change<Session>("POST", "/sessions", { person_id, activity_id, copying_id });
 export const reviewClip = (id: number, accepted: boolean) =>
   change<Clip>("PATCH", `/clips/${id}`, { accepted });
 export const deleteClip = (id: number) => change("DELETE", `/clips/${id}`);

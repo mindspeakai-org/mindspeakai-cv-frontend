@@ -11,6 +11,9 @@ const FIRST_COUNTDOWN = 5; // time to step back from the keyboard
 const NEXT_COUNTDOWN = 3;
 const SAME_SITTING_MS = 30 * 60 * 1000;
 
+// Only called after a click, never while rendering.
+const now = () => Date.now();
+
 type Phase = { name: "idle" } | { name: "countdown"; left: number } | { name: "recording" };
 type Take = { key: number; video: Blob; sessionId: number; clipId?: number; error?: string };
 
@@ -22,6 +25,7 @@ export default function Record() {
 
   const [personId, setPersonId] = useState(0);
   const [activityId, setActivityId] = useState(0);
+  const [copyingId, setCopyingId] = useState(0); // 0 means moving naturally
   const [reps, setReps] = useState(10);
   const [seconds, setSeconds] = useState(5);
 
@@ -38,6 +42,10 @@ export default function Record() {
   const unsent = takes.some((take) => !take.clipId);
   const person = people.data?.find((p) => p.id === personId);
   const activity = activities.data?.find((a) => a.id === activityId);
+
+  // Copying only makes sense for an activity, and someone else.
+  const others = activity?.kind === "action" ? people.data?.filter((p) => p.id !== personId) : [];
+  const copied = others?.find((p) => p.id === copyingId);
 
   useEffect(() => {
     if (preview.current) preview.current.srcObject = camera.stream;
@@ -68,11 +76,11 @@ export default function Record() {
 
   /** Reuse the session if you record more of the same thing soon after. */
   async function getSession(): Promise<number> {
-    const key = `${personId}/${activityId}`;
+    const key = `${personId}/${activityId}/${copied?.id ?? 0}`;
     const current = sitting.current;
-    if (current?.key === key && Date.now() - current.lastUsed < SAME_SITTING_MS) return current.id;
-    const { id } = await addSession(personId, activityId);
-    sitting.current = { id, key, lastUsed: Date.now() };
+    if (current?.key === key && now() - current.lastUsed < SAME_SITTING_MS) return current.id;
+    const { id } = await addSession(personId, activityId, copied?.id ?? null);
+    sitting.current = { id, key, lastUsed: now() };
     setTakes([]);
     return id;
   }
@@ -99,10 +107,10 @@ export default function Record() {
         setPhase({ name: "recording" });
         const video = await recordTake(camera.stream, seconds, signal);
         beep(sound, "end");
-        const take = { key: Date.now(), video, sessionId };
+        const take = { key: now(), video, sessionId };
         setTakes((all) => [...all, take]);
         void send(take);
-        if (sitting.current) sitting.current.lastUsed = Date.now();
+        if (sitting.current) sitting.current.lastUsed = now();
       }
       await new Promise((done) => setTimeout(done, 300)); // let the last beep finish
     } catch (problem) {
@@ -177,7 +185,10 @@ export default function Record() {
               </p>
               <ol className="mt-3 flex flex-wrap gap-2">
                 {results.map(({ take, clip }, index) => (
-                  <li key={take.key} className="rounded border border-line bg-panel px-2.5 py-1.5 text-sm">
+                  <li
+                    key={take.key}
+                    className="rounded border border-line bg-panel px-2.5 py-1.5 text-sm"
+                  >
                     <span className="tabular-nums text-muted">{index + 1}</span>{" "}
                     <TakeStatus take={take} clip={clip} />
                   </li>
@@ -230,6 +241,31 @@ export default function Record() {
               ))}
             </select>
           </Field>
+          {person && others && others.length > 0 && (
+            <div>
+              <Field label="Moving">
+                <select
+                  className={inputStyle}
+                  value={copied?.id ?? 0}
+                  disabled={running}
+                  onChange={(e) => setCopyingId(Number(e.target.value))}
+                >
+                  <option value={0}>Naturally</option>
+                  {others.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Copying {p.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {copied && (
+                <p className="mt-1.5 text-sm text-muted">
+                  {person.name} should imitate how {copied.name} does it. These takes test whether
+                  copying is noticed and are never trained on.
+                </p>
+              )}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Repetitions">
               <input
