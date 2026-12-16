@@ -22,6 +22,12 @@ Needs the `backend` repo running on http://127.0.0.1:8000 (change with `NEXT_PUB
 The camera preview is mirrored on screen, but recordings are not. Keep it that way: which hand
 someone uses is part of their style.
 
+## On the internet
+
+Set `NEXT_PUBLIC_API_URL` when building. People arrive through a one-time link to the Join page, and
+contributors see only Overview, Your data, Record and Clips. Hiding pages is for convenience: the
+backend is what enforces it.
+
 ## On a phone
 
 `phone.sh` in the root folder builds the dashboard as plain files (`PHONE_BUILD=1`, into `out/`) and
