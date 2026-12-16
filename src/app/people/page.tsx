@@ -2,10 +2,12 @@
 
 import { useState } from "react";
 import { EnrolFace } from "@/components/enrol-face";
+import { InviteLink } from "@/components/invite-link";
 import { Button, ConfirmButton, ErrorNote, Field, inputStyle, PageTitle } from "@/components/ui";
-import { addPerson, deleteFace, deletePerson, useClips, usePeople } from "@/lib/api";
+import { addPerson, deleteFace, deletePerson, useClips, useMe, usePeople } from "@/lib/api";
 
 export default function People() {
+  const { data: me } = useMe();
   const people = usePeople();
   const clips = useClips();
   const [name, setName] = useState("");
@@ -27,39 +29,58 @@ export default function People() {
 
   return (
     <>
-      <PageTitle hint="Everyone who will be recorded. Recordings stay on the computer running the demo.">
-        People
-      </PageTitle>
+      {me?.owner ? (
+        <PageTitle
+          hint={
+            me.hosted
+              ? "Everyone who will be recorded. Invite them to record themselves, or add them here and record them yourself."
+              : "Everyone who will be recorded. Recordings stay on the computer running the demo."
+          }
+        >
+          People
+        </PageTitle>
+      ) : (
+        <PageTitle hint="Deleting yourself removes your videos, movement data and face from the server, along with any model that learned from them, and signs you out.">
+          Your data
+        </PageTitle>
+      )}
 
-      <form onSubmit={add} className="max-w-xl space-y-3">
-        <div className="flex items-end gap-3">
-          <div className="grow">
-            <Field label="Name">
-              <input
-                className={inputStyle}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                maxLength={60}
-                required
-                autoComplete="off"
-              />
-            </Field>
-          </div>
-          <Button look="primary" type="submit" disabled={!name.trim() || !consent}>
-            Add person
-          </Button>
+      {me?.owner && me.hosted && (
+        <div className="mb-8">
+          <InviteLink />
         </div>
-        <label className="flex items-start gap-2.5 text-sm">
-          <input
-            type="checkbox"
-            className="mt-0.5 size-4 accent-accent"
-            checked={consent}
-            onChange={(e) => setConsent(e.target.checked)}
-          />
-          They agree to being recorded, to their video and movement data being used to train this
-          demo, and to their face being measured if they enrol it.
-        </label>
-      </form>
+      )}
+      {me?.owner && (
+        <form onSubmit={add} className="max-w-xl space-y-3">
+          <div className="flex items-end gap-3">
+            <div className="grow">
+              <Field label="Name">
+                <input
+                  className={inputStyle}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  maxLength={60}
+                  required
+                  autoComplete="off"
+                />
+              </Field>
+            </div>
+            <Button look="primary" type="submit" disabled={!name.trim() || !consent}>
+              Add person
+            </Button>
+          </div>
+          <label className="flex items-start gap-2.5 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 accent-accent"
+              checked={consent}
+              onChange={(e) => setConsent(e.target.checked)}
+            />
+            They agree to being recorded, to their video and movement data being used to train this
+            demo, and to their face being measured if they enrol it.
+          </label>
+        </form>
+      )}
       <ErrorNote error={error ?? people.error} />
 
       <ul className="mt-8 divide-y divide-line border-y border-line">
@@ -87,6 +108,7 @@ export default function People() {
                         ? "Enrol face again"
                         : "Enrol face"}
                   </Button>
+                  {me?.owner && me.hosted && <InviteLink person={person} />}
                   {person.has_face && (
                     <ConfirmButton
                       label="Remove face"
@@ -95,7 +117,7 @@ export default function People() {
                     />
                   )}
                   <ConfirmButton
-                    label="Delete"
+                    label={me?.owner ? "Delete" : "Delete me"}
                     question={`Delete ${person.name} and ${clipCount}?`}
                     onConfirm={() => deletePerson(person.id).catch(setError)}
                   />
