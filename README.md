@@ -16,6 +16,8 @@ Needs the `backend` repo running on http://127.0.0.1:8000 (change with `NEXT_PUB
 | Activities | Add things to recognise, and background clips |
 | Record | Countdown, record N takes, upload and check each one |
 | Clips | Replay with landmarks, choose which clips to use |
+| Train | Train on the used clips and see how well it does on held-out ones |
+| Live | Recognise activities from the camera. Frames are not saved |
 
 The camera preview is mirrored on screen, but recordings are not. Keep it that way: which hand
 someone uses is part of their style.
