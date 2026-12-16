@@ -21,3 +21,10 @@ Needs the `backend` repo running on http://127.0.0.1:8000 (change with `NEXT_PUB
 
 The camera preview is mirrored on screen, but recordings are not. Keep it that way: which hand
 someone uses is part of their style.
+
+## On a phone
+
+`phone.sh` in the root folder builds the dashboard as plain files (`PHONE_BUILD=1`, into `out/`) and
+the backend serves them over HTTPS, at the same address as the API. The Pair page is only used there.
+`cacheComponents` is off in that build because static export doesn't support it, so check both
+builds after changing pages.
