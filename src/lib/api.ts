@@ -1,0 +1,96 @@
+import useSWR, { mutate } from "swr";
+
+const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+
+export type Person = { id: number; name: string; consented_at: string };
+export type Activity = { id: number; name: string; kind: "action" | "background" };
+export type Session = { id: number; person_id: number; activity_id: number };
+export type Clip = {
+  id: number;
+  session_id: number;
+  person_id: number;
+  activity_id: number;
+  person: string;
+  activity: string;
+  status: "processing" | "ready" | "failed";
+  accepted: boolean;
+  quality: {
+    problems: string[];
+    duration: number;
+    pose_coverage: number;
+    wrist_coverage: number;
+    hand_coverage: number;
+  } | null;
+  error: string | null;
+  created_at: string;
+};
+export type Summary = { person_id: number; activity_id: number; clips: number; sessions: number };
+export type Landmarks = {
+  fps: number;
+  width: number;
+  height: number;
+  pose: ([number, number, number][] | null)[]; // x, y, visibility
+  left_hand: ([number, number][] | null)[];
+  right_hand: ([number, number][] | null)[];
+};
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let reply: Response;
+  try {
+    reply = await fetch(API + path, init);
+  } catch {
+    throw new Error("Can't reach the backend. Check that it's running.");
+  }
+  if (!reply.ok) {
+    const body = await reply.json().catch(() => null);
+    const detail = typeof body?.detail === "string" ? body.detail : null;
+    throw new Error(detail ?? `Request failed (${reply.status})`);
+  }
+  return reply.status === 204 ? (undefined as T) : reply.json();
+}
+
+/** Send a change, then refresh everything on screen. */
+async function change<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const result = await request<T>(path, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  await mutate(() => true);
+  return result;
+}
+
+export const addPerson = (name: string) => change<Person>("POST", "/people", { name, consent: true });
+export const deletePerson = (id: number) => change("DELETE", `/people/${id}`);
+export const addActivity = (name: string, kind: Activity["kind"]) =>
+  change<Activity>("POST", "/activities", { name, kind });
+export const deleteActivity = (id: number) => change("DELETE", `/activities/${id}`);
+export const addSession = (person_id: number, activity_id: number) =>
+  change<Session>("POST", "/sessions", { person_id, activity_id });
+export const reviewClip = (id: number, accepted: boolean) =>
+  change<Clip>("PATCH", `/clips/${id}`, { accepted });
+export const deleteClip = (id: number) => change("DELETE", `/clips/${id}`);
+
+export async function uploadClip(sessionId: number, video: Blob): Promise<Clip> {
+  const form = new FormData();
+  form.append("video", video, "clip");
+  const clip = await request<Clip>(`/sessions/${sessionId}/clips`, { method: "POST", body: form });
+  await mutate(() => true);
+  return clip;
+}
+
+export const videoUrl = (id: number) => `${API}/clips/${id}/video`;
+
+const load = <T>(path: string) => request<T>(path);
+
+export const usePeople = () => useSWR<Person[]>("/people", load);
+export const useActivities = () => useSWR<Activity[]>("/activities", load);
+export const useSummary = () => useSWR<Summary[]>("/summary", load);
+export const useLandmarks = (id: number) =>
+  useSWR<Landmarks>(`/clips/${id}/landmarks`, load, { revalidateOnFocus: false });
+
+/** Keeps checking while any clip is still being processed. */
+export const useClips = () =>
+  useSWR<Clip[]>("/clips", load, {
+    refreshInterval: (clips) => (clips?.some((c) => c.status === "processing") ? 1000 : 0),
+  });
