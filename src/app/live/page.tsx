@@ -32,7 +32,7 @@ export default function Live() {
   );
 }
 
-type Seen = { activity: string; at: Date };
+type Seen = { what: string; at: Date };
 
 function Camera({ cutoff }: { cutoff: number }) {
   const camera = useCamera();
@@ -46,7 +46,10 @@ function Camera({ cutoff }: { cutoff: number }) {
   const activity = reply?.activity ?? null;
   if (activity !== previous) {
     setPrevious(activity);
-    if (activity) setHistory([{ activity, at: new Date() }, ...history].slice(0, HISTORY));
+    if (activity) {
+      const what = reply?.person ? `${reply.person.name}, ${activity}` : activity;
+      setHistory([{ what, at: new Date() }, ...history].slice(0, HISTORY));
+    }
   }
 
   useEffect(() => {
@@ -93,6 +96,18 @@ function Camera({ cutoff }: { cutoff: number }) {
         >
           {describe(reply)}
         </p>
+        {reply && reply.status !== "nobody" && (
+          <dl className="mt-4 flex flex-wrap gap-x-12 gap-y-3">
+            <div>
+              <dt className="text-sm text-muted">Face</dt>
+              <dd className="text-xl font-medium">{whoseFace(reply)}</dd>
+            </div>
+            <div>
+              <dt className="text-sm text-muted">Moves like</dt>
+              <dd className="text-xl font-medium">{whoseStyle(reply)}</dd>
+            </div>
+          </dl>
+        )}
         <ErrorNote error={error} />
       </div>
 
@@ -110,8 +125,10 @@ function Camera({ cutoff }: { cutoff: number }) {
           <ol className="mt-2 space-y-1.5 text-sm">
             {history.map((seen) => (
               <li key={seen.at.getTime()} className="flex justify-between gap-3">
-                <span className="truncate">{seen.activity}</span>
-                <span className="shrink-0 tabular-nums text-muted">{seen.at.toLocaleTimeString()}</span>
+                <span className="truncate">{seen.what}</span>
+                <span className="shrink-0 tabular-nums text-muted">
+                  {seen.at.toLocaleTimeString()}
+                </span>
               </li>
             ))}
           </ol>
@@ -136,6 +153,18 @@ function describe(reply: LiveReply | null): string {
     case "activity":
       return reply.activity ?? "";
   }
+}
+
+function whoseFace(reply: LiveReply): string {
+  if (reply.person) return reply.person.name;
+  return reply.stranger ? "Not enrolled" : "Not seen yet";
+}
+
+function whoseStyle(reply: LiveReply): string {
+  if (!reply.activity) return "Waiting for an activity";
+  if (reply.style?.person) return reply.style.person.name;
+  if (reply.style?.unsure) return "Nobody in particular";
+  return reply.style ? "Watching…" : "No styles learned for this";
 }
 
 function Scores({ reply }: { reply: LiveReply | null }) {
