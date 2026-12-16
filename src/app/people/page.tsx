@@ -27,7 +27,7 @@ export default function People() {
 
   return (
     <>
-      <PageTitle hint="Everyone who will be recorded. Recordings stay on this computer.">
+      <PageTitle hint="Everyone who will be recorded. Recordings stay on the computer running the demo.">
         People
       </PageTitle>
 

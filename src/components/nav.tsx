@@ -19,14 +19,16 @@ export function Nav() {
     <nav className="border-b border-line bg-panel" aria-label="Main">
       <ul className="mx-auto flex max-w-6xl gap-5 overflow-x-auto px-4 sm:px-6">
         {LINKS.map(([href, label]) => {
-          const current = path === href;
+          const current = (path.replace(/\/$/, "") || "/") === href;
           return (
             <li key={href}>
               <Link
                 href={href}
                 aria-current={current ? "page" : undefined}
                 className={`block border-b-2 py-3.5 text-sm font-medium ${
-                  current ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink"
+                  current
+                    ? "border-accent text-ink"
+                    : "border-transparent text-muted hover:text-ink"
                 }`}
               >
                 {label}
