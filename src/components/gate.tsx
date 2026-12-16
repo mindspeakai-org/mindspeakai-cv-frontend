@@ -13,11 +13,13 @@ export function Gate({ children }: { children: ReactNode }) {
   const path = usePathname().replace(/\/$/, "") || "/";
   const { data: me, error } = useMe();
 
-  if (OPEN_PAGES.includes(path)) return children;
-  if (error instanceof SignedOut)
+  const open = OPEN_PAGES.includes(path);
+
+  if (!open && error instanceof SignedOut)
     return <PageTitle hint={error.message}>You&apos;re not signed in</PageTitle>;
-  if (!me) return <ErrorNote error={error} />;
-  if (!me.owner && OWNER_PAGES.includes(path))
+  if (!open && error && !me) return <ErrorNote error={error} />;
+  if (!open && me && !me.owner && OWNER_PAGES.includes(path))
     return <PageTitle hint="Only the organiser can use this page.">Not available</PageTitle>;
-  return children;
+  // Hidden rather than left out while checking, so Next.js can still prerender the page.
+  return <div hidden={!open && !me}>{children}</div>;
 }

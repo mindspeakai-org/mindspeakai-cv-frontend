@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useMe } from "./api";
 
 const MESSAGES: Record<string, string> = {
   NotAllowedError:
@@ -15,8 +16,10 @@ export function useCamera() {
   const [error, setError] = useState<string | null>(null);
   const [facing, setFacing] = useState<Facing>("user");
   const [canFlip, setCanFlip] = useState(false);
+  const known = Boolean(useMe().data); // don't ask anyone for their camera before they're let in
 
   useEffect(() => {
+    if (!known) return;
     let left = false;
     let active: MediaStream | null = null;
 
@@ -58,7 +61,7 @@ export function useCamera() {
       active?.getTracks().forEach((track) => track.stop());
       setStream(null);
     };
-  }, [facing]);
+  }, [facing, known]);
 
   const flip = useCallback(() => setFacing((now) => (now === "user" ? "environment" : "user")), []);
   return { stream, error, facing, flip: canFlip ? flip : null };
