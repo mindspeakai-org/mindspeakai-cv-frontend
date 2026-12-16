@@ -41,6 +41,7 @@ function Camera({ cutoff }: { cutoff: number }) {
   const { reply, error } = useLive(video, camera.stream !== null);
   const [history, setHistory] = useState<Seen[]>([]);
   const [previous, setPrevious] = useState<string | null>(null);
+  const [previousCopied, setPreviousCopied] = useState<number | null>(null);
 
   // Note each activity as it starts.
   const activity = reply?.activity ?? null;
@@ -48,6 +49,16 @@ function Camera({ cutoff }: { cutoff: number }) {
     setPrevious(activity);
     if (activity) {
       const what = reply?.person ? `${reply.person.name}, ${activity}` : activity;
+      setHistory([{ what, at: new Date() }, ...history].slice(0, HISTORY));
+    }
+  }
+
+  // And each time someone starts copying.
+  const copied = reply?.manner?.target ?? null;
+  if ((copied?.id ?? null) !== previousCopied) {
+    setPreviousCopied(copied?.id ?? null);
+    if (copied && reply?.person) {
+      const what = `${reply.person.name} copying ${copied.name}`;
       setHistory([{ what, at: new Date() }, ...history].slice(0, HISTORY));
     }
   }
@@ -96,6 +107,7 @@ function Camera({ cutoff }: { cutoff: number }) {
         >
           {describe(reply)}
         </p>
+        {reply?.manner && copied && <Copying reply={reply} />}
         {reply && reply.status !== "nobody" && (
           <dl className="mt-4 flex flex-wrap gap-x-12 gap-y-3">
             <div>
@@ -106,6 +118,12 @@ function Camera({ cutoff }: { cutoff: number }) {
               <dt className="text-sm text-muted">Moves like</dt>
               <dd className="text-xl font-medium">{whoseStyle(reply)}</dd>
             </div>
+            {reply.manner && (
+              <div>
+                <dt className="text-sm text-muted">Compared with usual</dt>
+                <dd className="text-xl font-medium">{MANNERS[reply.manner.kind]}</dd>
+              </div>
+            )}
           </dl>
         )}
         <ErrorNote error={error} />
@@ -124,7 +142,7 @@ function Camera({ cutoff }: { cutoff: number }) {
           {history.length === 0 && <p className="mt-2 text-sm text-muted">Nothing yet.</p>}
           <ol className="mt-2 space-y-1.5 text-sm">
             {history.map((seen) => (
-              <li key={seen.at.getTime()} className="flex justify-between gap-3">
+              <li key={`${seen.at.getTime()} ${seen.what}`} className="flex justify-between gap-3">
                 <span className="truncate">{seen.what}</span>
                 <span className="shrink-0 tabular-nums text-muted">
                   {seen.at.toLocaleTimeString()}
@@ -152,6 +170,45 @@ function describe(reply: LiveReply | null): string {
       return "Not sure";
     case "activity":
       return reply.activity ?? "";
+  }
+}
+
+const MANNERS: Record<NonNullable<LiveReply["manner"]>["kind"], string> = {
+  own: "Their usual way",
+  copying: "Copying someone",
+  different: "Different from usual",
+  unclear: "Hard to tell",
+  no_baseline: "Nothing to compare with",
+};
+
+function Copying({ reply }: { reply: LiveReply }) {
+  const { target, changes } = reply.manner!;
+  return (
+    <div className="mt-2">
+      <p className="text-2xl font-semibold">
+        {reply.person?.name}, you&apos;re doing this like {target?.name}!
+      </p>
+      {changes.length > 0 && (
+        <ul className="mt-1 text-sm text-muted">
+          {changes.map((change) => (
+            <li key={change.trait}>{explain(change)}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function explain({ trait, now, usual }: NonNullable<LiveReply["manner"]>["changes"][number]) {
+  switch (trait) {
+    case "hand":
+      return `Using ${now === "both" ? "both hands" : `the ${now} hand`}, usually ${usual}`;
+    case "direction":
+      return `Moving ${now}, usually ${usual}`;
+    case "strokes_per_second":
+      return `${now} strokes per second, usually ${usual}`;
+    case "stroke_length":
+      return now > usual ? "Bigger strokes than usual" : "Smaller strokes than usual";
   }
 }
 
