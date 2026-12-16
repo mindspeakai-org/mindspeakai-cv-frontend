@@ -3,11 +3,12 @@
 import { useState } from "react";
 import { ClipPlayer } from "@/components/clip-player";
 import { Button, ConfirmButton, ErrorNote, Field, inputStyle, PageTitle } from "@/components/ui";
-import { deleteClip, reviewClip, useActivities, useClips, usePeople, type Clip } from "@/lib/api";
+import { deleteClip, reviewClip, useActivities, useClips, useMe, usePeople, type Clip } from "@/lib/api";
 
 const STATES = { all: "All clips", used: "Used", unused: "Not used" };
 
 export default function Clips() {
+  const { data: me } = useMe();
   const { data: people } = usePeople();
   const { data: activities } = useActivities();
   const { data: clips, error: loadError } = useClips();
@@ -32,7 +33,13 @@ export default function Clips() {
 
   return (
     <>
-      <PageTitle hint="Check that the landmarks follow the body. Clips marked as used will be used for training, or for testing if someone is copying.">
+      <PageTitle
+        hint={
+          me?.owner
+            ? "Check that the landmarks follow the body. Clips marked as used will be used for training, or for testing if someone is copying."
+            : "Everything you've recorded. The organiser decides which clips are used."
+        }
+      >
         Clips
       </PageTitle>
       <ErrorNote error={error ?? loadError} />
@@ -129,7 +136,7 @@ export default function Clips() {
               {selected.quality && <Quality quality={selected.quality} />}
 
               <div className="mt-5 flex flex-wrap gap-3">
-                {selected.status === "ready" && (
+                {me?.owner && selected.status === "ready" && (
                   <Button onClick={() => act(reviewClip(selected.id, !selected.accepted))}>
                     {selected.accepted ? "Don't use this clip" : "Use this clip"}
                   </Button>

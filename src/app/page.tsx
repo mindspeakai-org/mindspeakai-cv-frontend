@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { ErrorNote, PageTitle } from "@/components/ui";
-import { useActivities, usePeople, useSummary } from "@/lib/api";
+import { useActivities, useMe, usePeople, useSummary } from "@/lib/api";
 
 const TARGET_CLIPS = 25;
 const TARGET_SESSIONS = 2;
 
 export default function Overview() {
+  const { data: me } = useMe();
   const { data: people, error: peopleError } = usePeople();
   const { data: activities, error: activitiesError } = useActivities();
   const { data: summary, error: summaryError } = useSummary();
@@ -22,7 +23,7 @@ export default function Overview() {
       </PageTitle>
       <ErrorNote error={peopleError ?? activitiesError ?? summaryError} />
 
-      {loaded && (people.length === 0 || activities.length === 0) && (
+      {me?.owner && loaded && (people.length === 0 || activities.length === 0) && (
         <p className="text-sm">
           To start recording, add{" "}
           <Link href="/people" className="text-accent underline">
@@ -34,6 +35,10 @@ export default function Overview() {
           </Link>
           .
         </p>
+      )}
+
+      {me && !me.owner && activities?.length === 0 && (
+        <p className="text-sm">There is nothing to record yet. Check back soon.</p>
       )}
 
       {loaded && people.length > 0 && activities.length > 0 && (

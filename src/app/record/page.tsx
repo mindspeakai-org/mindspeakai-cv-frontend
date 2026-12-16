@@ -42,11 +42,12 @@ export default function Record() {
 
   const running = phase.name !== "idle";
   const unsent = takes.some((take) => !take.clipId);
-  const person = people.data?.find((p) => p.id === personId);
+  const person =
+    people.data?.length === 1 ? people.data[0] : people.data?.find((p) => p.id === personId);
   const activity = activities.data?.find((a) => a.id === activityId);
 
   // Copying only makes sense for an activity, and someone else.
-  const others = activity?.kind === "action" ? people.data?.filter((p) => p.id !== personId) : [];
+  const others = activity?.kind === "action" ? people.data?.filter((p) => p.id !== person?.id) : [];
   const copied = others?.find((p) => p.id === copyingId);
 
   useWakeLock(running);
@@ -76,10 +77,11 @@ export default function Record() {
 
   /** Reuse the session if you record more of the same thing soon after. */
   async function getSession(): Promise<number> {
-    const key = `${personId}/${activityId}/${copied?.id ?? 0}`;
+    if (!person) throw new Error("Choose a person");
+    const key = `${person.id}/${activityId}/${copied?.id ?? 0}`;
     const current = sitting.current;
     if (current?.key === key && now() - current.lastUsed < SAME_SITTING_MS) return current.id;
-    const { id } = await addSession(personId, activityId, copied?.id ?? null);
+    const { id } = await addSession(person.id, activityId, copied?.id ?? null);
     sitting.current = { id, key, lastUsed: now() };
     setTakes([]);
     return id;
@@ -206,7 +208,7 @@ export default function Record() {
           <Field label="Person">
             <select
               className={inputStyle}
-              value={person ? personId : 0}
+              value={person?.id ?? 0}
               disabled={running}
               onChange={(e) => setPersonId(Number(e.target.value))}
             >
