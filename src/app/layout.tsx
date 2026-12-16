@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist } from "next/font/google";
 import { Nav } from "@/components/nav";
 import "./globals.css";
@@ -7,7 +7,16 @@ const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 
 export const metadata: Metadata = {
   title: "Activity demo",
-  description: "Record activities and review the takes",
+  description: "Record activities and recognise them live",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, title: "Activity" },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#18201e" },
+  ],
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
