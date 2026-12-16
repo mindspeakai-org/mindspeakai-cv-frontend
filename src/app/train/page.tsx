@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Button, ErrorNote, PageTitle } from "@/components/ui";
+import { Styles } from "./styles";
 import { trainModel, useActivities, useModel, type Report } from "@/lib/api";
 
 export default function Train() {
@@ -29,7 +30,10 @@ export default function Train() {
         {model?.trained_at && (
           <p className="text-sm text-muted">
             Last trained{" "}
-            {new Date(model.trained_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+            {new Date(model.trained_at).toLocaleString([], {
+              dateStyle: "medium",
+              timeStyle: "short",
+            })}
             {model.out_of_date && (
               <span className="text-warn">. Clips have changed since then.</span>
             )}
@@ -39,6 +43,7 @@ export default function Train() {
       <ErrorNote error={error ?? loadError ?? (model?.training ? null : model?.error)} />
 
       {model?.report && <Results report={model.report} />}
+      {model?.styles && <Styles styles={model.styles} />}
     </>
   );
 }
@@ -87,9 +92,7 @@ function Results({ report }: { report: Report }) {
 
 function Confusion({ report }: { report: Report }) {
   const { data: activities } = useActivities();
-  const background = new Set(
-    activities?.filter((a) => a.kind === "background").map((a) => a.name),
-  );
+  const background = new Set(activities?.filter((a) => a.kind === "background").map((a) => a.name));
   const columns = [...report.labels, "unsure"];
 
   return (
@@ -114,7 +117,13 @@ function Confusion({ report }: { report: Report }) {
                 const right = said === actual;
                 // Naming the wrong activity is the mistake that matters.
                 const wrong = !right && said !== "unsure" && !background.has(said);
-                const tone = !count ? "text-muted" : right ? "bg-accent/15" : wrong ? "text-bad" : "";
+                const tone = !count
+                  ? "text-muted"
+                  : right
+                    ? "bg-accent/15"
+                    : wrong
+                      ? "text-bad"
+                      : "";
                 return (
                   <td key={said} className={`px-4 py-3 text-right ${tone}`}>
                     {count}
