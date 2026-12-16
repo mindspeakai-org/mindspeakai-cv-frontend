@@ -28,6 +28,12 @@ export function Styles({ styles }: { styles: NonNullable<ModelStatus["styles"]> 
               <span className="text-muted">Measured on sessions left out of training.</span>
             )}
           </p>
+          <p className="mt-1 text-sm">
+            {report.copies > 0
+              ? `Copying noticed in ${report.copies_caught} of ${report.copies} deliberate copies. `
+              : "No deliberate copies recorded yet, so noticing copying is untested. "}
+            Natural movement wrongly called copying in {report.accused} of {report.clips}.
+          </p>
           {report.warnings.map((warning) => (
             <p key={warning} className="mt-1 max-w-prose text-sm text-warn">
               {warning}.
@@ -88,7 +94,9 @@ function People({ report, name }: { report: StyleReport; name: (id: string) => s
                   {mistaken.map((other) => `${name(other)} (${row[other]})`).join(", ") || "Nobody"}
                 </td>
                 <td className="px-4 py-3 first-letter:uppercase">{traits.hand}</td>
-                <td className="whitespace-nowrap px-4 py-3 first-letter:uppercase">{traits.direction}</td>
+                <td className="whitespace-nowrap px-4 py-3 first-letter:uppercase">
+                  {traits.direction}
+                </td>
                 <td className="whitespace-nowrap px-4 py-3">
                   {traits.strokes_per_second === null
                     ? "Not steady"
