@@ -111,12 +111,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new Error("Can't reach the backend. Check that it's running.");
   }
+  if (reply.status === 401) {
+    throw new Error("This phone isn't paired. Scan the code on the computer to pair it.");
+  }
   if (!reply.ok) {
     const body = await reply.json().catch(() => null);
     const detail = typeof body?.detail === "string" ? body.detail : null;
     throw new Error(detail ?? `Request failed (${reply.status})`);
   }
   return reply.status === 204 ? (undefined as T) : reply.json();
+}
+
+/** Only on phones, where the dashboard and API share an address. */
+export async function pairPhone(code: string): Promise<void> {
+  const reply = await fetch("/pair-phone", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: code.replace(/\s/g, "") }),
+  }).catch(() => null);
+  if (!reply) throw new Error("Can't reach the computer. Check you're on the same Wi-Fi.");
+  if (!reply.ok)
+    throw new Error("That code is wrong or already used. Check the computer for a new one.");
+  await mutate(() => true);
 }
 
 /** Send a change, then refresh everything on screen. */
@@ -130,7 +146,8 @@ async function change<T>(method: string, path: string, body?: unknown): Promise<
   return result;
 }
 
-export const addPerson = (name: string) => change<Person>("POST", "/people", { name, consent: true });
+export const addPerson = (name: string) =>
+  change<Person>("POST", "/people", { name, consent: true });
 export const deletePerson = (id: number) => change("DELETE", `/people/${id}`);
 export const deleteFace = (id: number) => change("DELETE", `/people/${id}/face`);
 export async function enrolFace(id: number, photos: Blob[]) {
@@ -160,7 +177,8 @@ export async function uploadClip(sessionId: number, video: Blob): Promise<Clip> 
 
 export const videoUrl = (id: number) => `${API}/clips/${id}/video`;
 
-export const liveUrl = () => `${API.replace(/^http/, "ws")}/live`;
+export const liveUrl = () =>
+  new URL(`${API}/live`, window.location.href).href.replace(/^http/, "ws");
 
 const load = <T>(path: string) => request<T>(path);
 
