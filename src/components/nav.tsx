@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { OWNER_PAGES } from "@/components/gate";
+import { signOut, useMe } from "@/lib/api";
 
 const LINKS = [
   ["/", "Overview"],
@@ -15,10 +17,13 @@ const LINKS = [
 
 export function Nav() {
   const path = usePathname();
+  const { data: me } = useMe();
+  if (!me) return null;
+  const links = LINKS.filter(([href]) => me.owner || !OWNER_PAGES.includes(href));
   return (
     <nav className="border-b border-line bg-panel" aria-label="Main">
       <ul className="mx-auto flex max-w-6xl gap-5 overflow-x-auto px-4 sm:px-6">
-        {LINKS.map(([href, label]) => {
+        {links.map(([href, label]) => {
           const current = (path.replace(/\/$/, "") || "/") === href;
           return (
             <li key={href}>
@@ -31,11 +36,22 @@ export function Nav() {
                     : "border-transparent text-muted hover:text-ink"
                 }`}
               >
-                {label}
+                {href === "/people" && !me.owner ? "Your data" : label}
               </Link>
             </li>
           );
         })}
+        {me.hosted && (
+          <li className="ml-auto">
+            <button
+              type="button"
+              className="whitespace-nowrap py-3.5 text-sm font-medium text-muted hover:text-ink"
+              onClick={() => void signOut().catch(() => {})}
+            >
+              Sign out
+            </button>
+          </li>
+        )}
       </ul>
     </nav>
   );

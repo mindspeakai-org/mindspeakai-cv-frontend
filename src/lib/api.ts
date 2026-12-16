@@ -2,6 +2,8 @@ import useSWR, { mutate } from "swr";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
+/** Contributors are one person and see only their own data. The owner sees everything. */
+export type Me = { hosted: boolean; owner: boolean; person_id: number | null };
 export type Person = { id: number; name: string; consented_at: string; has_face: boolean };
 export type Activity = { id: number; name: string; kind: "action" | "background" };
 export type Session = { id: number; person_id: number; activity_id: number };
@@ -104,15 +106,24 @@ export type LiveReply = {
   landmarks: Pose & { width: number; height: number };
 };
 
+/** On a phone the dashboard and API share an address, so the API is just a path. */
+const ON_PHONE = API.startsWith("/");
+
+export class SignedOut extends Error {}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let reply: Response;
   try {
-    reply = await fetch(API + path, init);
+    reply = await fetch(API + path, { credentials: "include", ...init });
   } catch {
     throw new Error("Can't reach the backend. Check that it's running.");
   }
   if (reply.status === 401) {
-    throw new Error("This phone isn't paired. Scan the code on the computer to pair it.");
+    throw new SignedOut(
+      ON_PHONE
+        ? "This phone isn't paired. Scan the code on the computer to pair it."
+        : "Open your invite link. If you've used it already, ask the organiser for a sign-in link.",
+    );
   }
   if (!reply.ok) {
     const body = await reply.json().catch(() => null);
@@ -133,6 +144,17 @@ export async function pairPhone(code: string): Promise<void> {
   if (!reply.ok)
     throw new Error("That code is wrong or already used. Check the computer for a new one.");
   await mutate(() => true);
+}
+
+/** Trade a one-time link for a login in this browser. */
+export const join = (
+  token: string,
+  details: { name?: string; consent?: boolean; adult?: boolean },
+) => change("POST", "/join", { token, ...details });
+export const signOut = () => change("POST", "/sign-out");
+export async function createLink(person_id: number | null): Promise<string> {
+  const { token } = await change<{ token: string }>("POST", "/links", { person_id });
+  return `${window.location.origin}/join#${token}`;
 }
 
 /** Send a change, then refresh everything on screen. */
@@ -182,6 +204,7 @@ export const liveUrl = () =>
 
 const load = <T>(path: string) => request<T>(path);
 
+export const useMe = () => useSWR<Me>("/me", load);
 export const usePeople = () => useSWR<Person[]>("/people", load);
 export const useActivities = () => useSWR<Activity[]>("/activities", load);
 export const useSummary = () => useSWR<Summary[]>("/summary", load);
