@@ -1,14 +1,16 @@
 "use client";
 
 import { useState } from "react";
+import { EnrolFace } from "@/components/enrol-face";
 import { Button, ConfirmButton, ErrorNote, Field, inputStyle, PageTitle } from "@/components/ui";
-import { addPerson, deletePerson, useClips, usePeople } from "@/lib/api";
+import { addPerson, deleteFace, deletePerson, useClips, usePeople } from "@/lib/api";
 
 export default function People() {
   const people = usePeople();
   const clips = useClips();
   const [name, setName] = useState("");
   const [consent, setConsent] = useState(false);
+  const [enrolling, setEnrolling] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
 
   async function add(event: React.FormEvent) {
@@ -54,8 +56,8 @@ export default function People() {
             checked={consent}
             onChange={(e) => setConsent(e.target.checked)}
           />
-          They agree to being recorded, and to their video and movement data being used to train
-          this demo.
+          They agree to being recorded, to their video and movement data being used to train this
+          demo, and to their face being measured if they enrol it.
         </label>
       </form>
       <ErrorNote error={error ?? people.error} />
@@ -65,18 +67,43 @@ export default function People() {
           const count = clips.data?.filter((c) => c.person_id === person.id).length ?? 0;
           const clipCount = `${count} ${count === 1 ? "clip" : "clips"}`;
           return (
-            <li key={person.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div className="min-w-0">
-                <p className="truncate font-medium">{person.name}</p>
-                <p className="text-sm text-muted">
-                  {clipCount}, consent given {new Date(person.consented_at).toLocaleDateString()}
-                </p>
+            <li key={person.id} className="py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{person.name}</p>
+                  <p className="text-sm text-muted">
+                    {clipCount}, {person.has_face ? "face enrolled" : "no face enrolled"}, consent
+                    given {new Date(person.consented_at).toLocaleDateString()}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    aria-expanded={enrolling === person.id}
+                    onClick={() => setEnrolling(enrolling === person.id ? null : person.id)}
+                  >
+                    {enrolling === person.id
+                      ? "Cancel"
+                      : person.has_face
+                        ? "Enrol face again"
+                        : "Enrol face"}
+                  </Button>
+                  {person.has_face && (
+                    <ConfirmButton
+                      label="Remove face"
+                      question={`Remove ${person.name}'s face?`}
+                      onConfirm={() => deleteFace(person.id).catch(setError)}
+                    />
+                  )}
+                  <ConfirmButton
+                    label="Delete"
+                    question={`Delete ${person.name} and ${clipCount}?`}
+                    onConfirm={() => deletePerson(person.id).catch(setError)}
+                  />
+                </div>
               </div>
-              <ConfirmButton
-                label="Delete"
-                question={`Delete ${person.name} and ${clipCount}?`}
-                onConfirm={() => deletePerson(person.id).catch(setError)}
-              />
+              {enrolling === person.id && (
+                <EnrolFace person={person} onDone={() => setEnrolling(null)} />
+              )}
             </li>
           );
         })}

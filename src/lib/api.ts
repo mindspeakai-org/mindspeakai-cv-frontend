@@ -2,7 +2,7 @@ import useSWR, { mutate } from "swr";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
-export type Person = { id: number; name: string; consented_at: string };
+export type Person = { id: number; name: string; consented_at: string; has_face: boolean };
 export type Activity = { id: number; name: string; kind: "action" | "background" };
 export type Session = { id: number; person_id: number; activity_id: number };
 export type Clip = {
@@ -48,11 +48,31 @@ export type Report = {
   activity_clips: Record<string, number>;
   warnings: string[];
 };
+export type StyleReport = {
+  tested_on: Report["tested_on"];
+  clips: number;
+  recognised: number;
+  mistaken: number;
+  people: string[]; // person ids
+  confusion: Record<string, Record<string, number>>;
+  traits: Record<
+    string,
+    {
+      hand: "left" | "right" | "both";
+      direction: string;
+      strokes_per_second: number | null;
+      stroke_length: number; // shoulder widths
+      hand_height: number; // shoulder widths above the nose
+    }
+  >;
+  warnings: string[];
+};
 export type ModelStatus = {
   training: boolean;
   error: string | null;
   trained_at: string | null;
   report: Report | null;
+  styles: { reports: Record<string, StyleReport>; left_out: Record<string, string> } | null;
   out_of_date: boolean;
 };
 export type LiveReply = {
@@ -60,6 +80,13 @@ export type LiveReply = {
   activity: string | null;
   scores: Record<string, number> | null;
   familiar: boolean | null;
+  person: { id: number; name: string } | null; // from the face
+  stranger: boolean;
+  style: {
+    person: { id: number; name: string } | null; // from movement alone
+    unsure: boolean;
+    scores: { name: string; score: number }[];
+  } | null;
   landmarks: Pose & { width: number; height: number };
 };
 
@@ -91,6 +118,13 @@ async function change<T>(method: string, path: string, body?: unknown): Promise<
 
 export const addPerson = (name: string) => change<Person>("POST", "/people", { name, consent: true });
 export const deletePerson = (id: number) => change("DELETE", `/people/${id}`);
+export const deleteFace = (id: number) => change("DELETE", `/people/${id}/face`);
+export async function enrolFace(id: number, photos: Blob[]) {
+  const form = new FormData();
+  photos.forEach((photo, index) => form.append("images", photo, `${index}.jpg`));
+  await request(`/people/${id}/face`, { method: "PUT", body: form });
+  await mutate(() => true);
+}
 export const addActivity = (name: string, kind: Activity["kind"]) =>
   change<Activity>("POST", "/activities", { name, kind });
 export const deleteActivity = (id: number) => change("DELETE", `/activities/${id}`);
