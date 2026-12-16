@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { CameraView } from "@/components/camera-view";
 import { Button, ErrorNote } from "@/components/ui";
 import { enrolFace, type Person } from "@/lib/api";
 import { wait } from "@/lib/recorder";
@@ -17,9 +18,6 @@ export function EnrolFace({ person, onDone }: { person: Person; onDone: () => vo
   const [taken, setTaken] = useState<number | null>(null); // null when not running
   const [error, setError] = useState<unknown>(null);
 
-  useEffect(() => {
-    if (video.current) video.current.srcObject = camera.stream;
-  }, [camera.stream]);
   useEffect(() => () => run.current?.abort(), []);
 
   async function start() {
@@ -54,21 +52,7 @@ export function EnrolFace({ person, onDone }: { person: Person; onDone: () => vo
 
   return (
     <div className="mt-4 grid max-w-3xl gap-5 sm:grid-cols-[1fr_15rem]">
-      <div className="relative aspect-video overflow-hidden rounded-md bg-black">
-        <video
-          ref={video}
-          autoPlay
-          muted
-          playsInline
-          aria-label="Camera preview"
-          className="size-full -scale-x-100 object-contain"
-        />
-        {!camera.stream && (
-          <p className="absolute inset-0 grid place-items-center p-6 text-center text-white">
-            {camera.error ?? "Starting the camera…"}
-          </p>
-        )}
-      </div>
+      <CameraView camera={camera} video={video} busy={taken !== null} />
       <div className="space-y-3 text-sm">
         <p>
           {person.name} should be alone in view. Look at the camera, then slowly turn a little to

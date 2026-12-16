@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { CameraView } from "@/components/camera-view";
 import { Button, ErrorNote, Field, inputStyle, PageTitle } from "@/components/ui";
 import { addSession, uploadClip, useActivities, useClips, usePeople, type Clip } from "@/lib/api";
 import { beep, recordTake, wait } from "@/lib/recorder";
 import { useCamera } from "@/lib/use-camera";
+import { useWakeLock } from "@/lib/use-wake-lock";
 
 const FIRST_COUNTDOWN = 5; // time to step back from the keyboard
 const NEXT_COUNTDOWN = 3;
@@ -47,9 +49,7 @@ export default function Record() {
   const others = activity?.kind === "action" ? people.data?.filter((p) => p.id !== personId) : [];
   const copied = others?.find((p) => p.id === copyingId);
 
-  useEffect(() => {
-    if (preview.current) preview.current.srcObject = camera.stream;
-  }, [camera.stream]);
+  useWakeLock(running);
 
   useEffect(() => () => run.current?.abort(), []);
 
@@ -86,6 +86,8 @@ export default function Record() {
   }
 
   async function start() {
+    // On a phone the button is below the camera.
+    preview.current?.scrollIntoView({ block: "center" });
     if (!camera.stream) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -139,39 +141,29 @@ export default function Record() {
 
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div>
-          <div className="relative aspect-video overflow-hidden rounded-md bg-black">
-            {/* Mirrored on screen only. The recording itself isn't. */}
-            <video
-              ref={preview}
-              autoPlay
-              muted
-              playsInline
-              aria-label="Camera preview"
-              className="size-full -scale-x-100 object-contain"
-            />
-            {!camera.stream && (
-              <p className="absolute inset-0 grid place-items-center p-6 text-center text-white">
-                {camera.error ?? "Starting the camera…"}
-              </p>
+          <CameraView camera={camera} video={preview} busy={running}>
+            {() => (
+              <>
+                {phase.name === "countdown" && (
+                  <p className="absolute inset-0 grid place-items-center bg-black/40 text-[min(16rem,40vw)] font-semibold leading-none tabular-nums text-white">
+                    {phase.left}
+                  </p>
+                )}
+                {phase.name === "recording" && (
+                  <div className="absolute inset-0 border-8 border-red-500" aria-hidden />
+                )}
+                {running && (
+                  <p
+                    className={`absolute left-5 top-5 rounded px-3 py-1.5 text-2xl font-semibold tabular-nums text-white ${
+                      phase.name === "recording" ? "bg-red-700" : "bg-black/70"
+                    }`}
+                  >
+                    {phase.name === "recording" ? "Recording" : "Get ready"}, {rep} of {reps}
+                  </p>
+                )}
+              </>
             )}
-            {phase.name === "countdown" && (
-              <p className="absolute inset-0 grid place-items-center bg-black/40 text-[min(16rem,40vw)] font-semibold leading-none tabular-nums text-white">
-                {phase.left}
-              </p>
-            )}
-            {phase.name === "recording" && (
-              <div className="absolute inset-0 border-8 border-red-500" aria-hidden />
-            )}
-            {running && (
-              <p
-                className={`absolute left-5 top-5 rounded px-3 py-1.5 text-2xl font-semibold tabular-nums text-white ${
-                  phase.name === "recording" ? "bg-red-700" : "bg-black/70"
-                }`}
-              >
-                {phase.name === "recording" ? "Recording" : "Get ready"}, {rep} of {reps}
-              </p>
-            )}
-          </div>
+          </CameraView>
 
           {takes.length > 0 && (
             <section className="mt-5" aria-label="Takes in this session">

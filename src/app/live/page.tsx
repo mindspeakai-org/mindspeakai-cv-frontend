@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { CameraView } from "@/components/camera-view";
 import { ErrorNote, PageTitle } from "@/components/ui";
 import { useModel, type LiveReply } from "@/lib/api";
 import { drawFrame } from "@/lib/skeleton";
 import { useCamera } from "@/lib/use-camera";
 import { useLive } from "@/lib/use-live";
+import { useWakeLock } from "@/lib/use-wake-lock";
 
 const HISTORY = 8;
 
@@ -14,7 +16,7 @@ export default function Live() {
   const { data: model, error: modelError } = useModel();
   return (
     <>
-      <PageTitle hint="Do one of the activities you recorded. Camera frames are checked on this computer and not saved.">
+      <PageTitle hint="Do one of the activities you recorded. Camera frames are checked on the computer running the demo and not saved.">
         Live
       </PageTitle>
       <ErrorNote error={modelError} />
@@ -63,15 +65,16 @@ function Camera({ cutoff }: { cutoff: number }) {
     }
   }
 
-  useEffect(() => {
-    if (video.current) video.current.srcObject = camera.stream;
-  }, [camera.stream]);
+  useWakeLock(camera.stream !== null);
 
   useEffect(() => {
     const canvas = overlay.current;
     if (!canvas) return;
     const landmarks = reply?.landmarks ?? { pose: null, left_hand: null, right_hand: null };
-    if (reply && canvas.width !== reply.landmarks.width) {
+    if (
+      reply &&
+      (canvas.width !== reply.landmarks.width || canvas.height !== reply.landmarks.height)
+    ) {
       canvas.width = reply.landmarks.width;
       canvas.height = reply.landmarks.height;
     }
@@ -81,26 +84,15 @@ function Camera({ cutoff }: { cutoff: number }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
       <div>
-        <div className="relative aspect-video overflow-hidden rounded-md bg-black">
-          <video
-            ref={video}
-            autoPlay
-            muted
-            playsInline
-            aria-label="Camera"
-            className="size-full -scale-x-100 object-contain"
-          />
-          <canvas
-            ref={overlay}
-            className="absolute inset-0 size-full -scale-x-100 object-contain"
-            aria-hidden
-          />
-          {!camera.stream && (
-            <p className="absolute inset-0 grid place-items-center p-6 text-center text-white">
-              {camera.error ?? "Starting the camera…"}
-            </p>
+        <CameraView camera={camera} video={video}>
+          {(mirror) => (
+            <canvas
+              ref={overlay}
+              className={`pointer-events-none absolute inset-0 size-full object-contain ${mirror}`}
+              aria-hidden
+            />
           )}
-        </div>
+        </CameraView>
         <p
           role="status"
           className={`mt-4 text-4xl font-semibold tracking-tight ${activity ? "text-accent" : "text-muted"}`}

@@ -2,7 +2,7 @@ import { useEffect, useState, type RefObject } from "react";
 import { liveUrl, type LiveReply } from "./api";
 
 const FRAME_MS = 1000 / 15; // the rate the model works at
-const WIDTH = 960;
+const LONGEST = 960; // pixels along the longer side
 
 /**
  * Sends camera frames to the backend and returns its latest answer.
@@ -28,9 +28,9 @@ export function useLive(video: RefObject<HTMLVideoElement | null>, active: boole
         return;
       }
       sentAt = performance.now();
-      const width = Math.min(WIDTH, source.videoWidth);
-      canvas.width = width;
-      canvas.height = Math.round((width * source.videoHeight) / source.videoWidth);
+      const scale = Math.min(1, LONGEST / Math.max(source.videoWidth, source.videoHeight));
+      canvas.width = Math.round(source.videoWidth * scale);
+      canvas.height = Math.round(source.videoHeight * scale);
       canvas.getContext("2d")?.drawImage(source, 0, 0, canvas.width, canvas.height);
       const jpeg = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.8));
       if (stopped || !jpeg || socket.readyState !== WebSocket.OPEN) return;
