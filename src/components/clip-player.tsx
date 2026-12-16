@@ -17,8 +17,14 @@ export function ClipPlayer({ clipId }: { clipId: number }) {
     const overlay = canvas.current;
     if (!player || !overlay || !data) return;
 
-    const show = (time: number) =>
-      drawFrame(overlay, data, Math.min(Math.round(time * data.fps), data.pose.length - 1));
+    const show = (time: number) => {
+      const frame = Math.min(Math.round(time * data.fps), data.pose.length - 1);
+      drawFrame(overlay, {
+        pose: data.pose[frame],
+        left_hand: data.left_hand[frame],
+        right_hand: data.right_hand[frame],
+      });
+    };
 
     show(player.currentTime);
     // Called for each frame the browser puts on screen, with that frame's exact time.

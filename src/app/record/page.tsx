@@ -125,7 +125,7 @@ export default function Record() {
 
   return (
     <>
-      <PageTitle hint="Face the camera with your head, shoulders and hands in view. Move the way you normally would.">
+      <PageTitle hint="Face the camera with your head, shoulders and hands in view. Already be doing the activity when a take starts, and keep going until it ends.">
         Record
       </PageTitle>
 

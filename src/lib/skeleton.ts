@@ -1,4 +1,4 @@
-import type { Landmarks } from "./api";
+import type { Pose } from "./api";
 
 // Pairs of MediaPipe landmark numbers to join with a line.
 const BODY = [
@@ -18,18 +18,18 @@ const HAND = [
 export const COLORS = { body: "#5fd3b0", left: "#ffb454", right: "#6db3ff" };
 const VISIBLE = 0.5;
 
-export function drawFrame(canvas: HTMLCanvasElement, data: Landmarks, frame: number) {
+export function drawFrame(canvas: HTMLCanvasElement, data: Pose) {
   const context = canvas.getContext("2d");
   if (!context) return;
   context.clearRect(0, 0, canvas.width, canvas.height);
   const unit = canvas.height / 360;
 
-  const pose = data.pose[frame]?.map(([x, y, visibility]) =>
+  const pose = data.pose?.map(([x, y, visibility]) =>
     visibility >= VISIBLE ? ([x, y] as const) : null,
   );
   draw(context, pose, BODY, COLORS.body, unit * 2);
-  draw(context, data.left_hand[frame], HAND, COLORS.left, unit * 1.25);
-  draw(context, data.right_hand[frame], HAND, COLORS.right, unit * 1.25);
+  draw(context, data.left_hand, HAND, COLORS.left, unit * 1.25);
+  draw(context, data.right_hand, HAND, COLORS.right, unit * 1.25);
 }
 
 function draw(

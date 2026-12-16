@@ -25,13 +25,42 @@ export type Clip = {
   created_at: string;
 };
 export type Summary = { person_id: number; activity_id: number; clips: number; sessions: number };
-export type Landmarks = {
+/** Landmarks in one image. Null means not detected. */
+export type Pose = {
+  pose: [number, number, number][] | null; // x, y, visibility
+  left_hand: [number, number][] | null;
+  right_hand: [number, number][] | null;
+};
+export type Landmarks = { [Part in keyof Pose]: Pose[Part][] } & {
   fps: number;
   width: number;
   height: number;
-  pose: ([number, number, number][] | null)[]; // x, y, visibility
-  left_hand: ([number, number][] | null)[];
-  right_hand: ([number, number][] | null)[];
+};
+export type Report = {
+  tested_on: "new sessions" | "new clips";
+  activities: number;
+  recognised: number;
+  backgrounds: number;
+  false_alarms: number;
+  cutoff: number; // confidence needed to name anything, 0 to 1
+  labels: string[];
+  confusion: Record<string, Record<string, number>>;
+  activity_clips: Record<string, number>;
+  warnings: string[];
+};
+export type ModelStatus = {
+  training: boolean;
+  error: string | null;
+  trained_at: string | null;
+  report: Report | null;
+  out_of_date: boolean;
+};
+export type LiveReply = {
+  status: "nobody" | "warming_up" | "nothing" | "unsure" | "activity";
+  activity: string | null;
+  scores: Record<string, number> | null;
+  familiar: boolean | null;
+  landmarks: Pose & { width: number; height: number };
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -71,6 +100,8 @@ export const reviewClip = (id: number, accepted: boolean) =>
   change<Clip>("PATCH", `/clips/${id}`, { accepted });
 export const deleteClip = (id: number) => change("DELETE", `/clips/${id}`);
 
+export const trainModel = () => change<ModelStatus>("POST", "/model/train");
+
 export async function uploadClip(sessionId: number, video: Blob): Promise<Clip> {
   const form = new FormData();
   form.append("video", video, "clip");
@@ -81,6 +112,8 @@ export async function uploadClip(sessionId: number, video: Blob): Promise<Clip> 
 
 export const videoUrl = (id: number) => `${API}/clips/${id}/video`;
 
+export const liveUrl = () => `${API.replace(/^http/, "ws")}/live`;
+
 const load = <T>(path: string) => request<T>(path);
 
 export const usePeople = () => useSWR<Person[]>("/people", load);
@@ -88,6 +121,12 @@ export const useActivities = () => useSWR<Activity[]>("/activities", load);
 export const useSummary = () => useSWR<Summary[]>("/summary", load);
 export const useLandmarks = (id: number) =>
   useSWR<Landmarks>(`/clips/${id}/landmarks`, load, { revalidateOnFocus: false });
+
+/** Keeps checking while training runs. */
+export const useModel = () =>
+  useSWR<ModelStatus>("/model", load, {
+    refreshInterval: (model) => (model?.training ? 1000 : 0),
+  });
 
 /** Keeps checking while any clip is still being processed. */
 export const useClips = () =>
