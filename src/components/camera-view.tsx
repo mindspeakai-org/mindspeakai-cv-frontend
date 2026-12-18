@@ -18,11 +18,13 @@ export function CameraView({
   camera,
   video,
   busy = false,
+  idle,
   children,
 }: {
   camera: ReturnType<typeof useCamera>;
   video: RefObject<HTMLVideoElement | null>;
   busy?: boolean; // hides the switch button
+  idle?: string; // shown while the camera is off on purpose
   children?: (mirror: string) => ReactNode; // drawn on top; `mirror` matches the video
 }) {
   const element = useRef<HTMLVideoElement>(null);
@@ -56,7 +58,7 @@ export function CameraView({
       {children?.(mirror)}
       {!camera.stream && (
         <p className="absolute inset-0 grid place-items-center p-6 text-center text-white">
-          {camera.error ?? "Starting the camera…"}
+          {camera.error ?? (idle && camera.state === "off" ? idle : "Starting the camera…")}
         </p>
       )}
       {camera.flip && !busy && (

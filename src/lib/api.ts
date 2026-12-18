@@ -202,12 +202,34 @@ export const videoUrl = (id: number) => `${API}/clips/${id}/video`;
 export const liveUrl = () =>
   new URL(`${API}/live`, window.location.href).href.replace(/^http/, "ws");
 
+export const monitorUrl = (cameraId: string, source: "camera" | "video") => {
+  const url = new URL(`${API}/monitor`, window.location.href);
+  url.search = new URLSearchParams({ camera_id: cameraId, source }).toString();
+  return url.href.replace(/^http/, "ws");
+};
+
+/** The detector, and the camera being watched now, from the backend's point of view. */
+export type MonitorStatus = {
+  detector: { model: string; input_size: number; loaded: boolean };
+  watching: {
+    camera_id: string;
+    source: "camera" | "video";
+    camera_status: "active" | "paused" | "disconnected";
+    started_at: number;
+    frames: number;
+    last_frame_at: number | null;
+    inference_ms: number | null;
+    processing_fps: number | null;
+  } | null;
+};
+
 const load = <T>(path: string) => request<T>(path);
 
 export const useMe = () => useSWR<Me>("/me", load);
 export const usePeople = () => useSWR<Person[]>("/people", load);
 export const useActivities = () => useSWR<Activity[]>("/activities", load);
 export const useSummary = () => useSWR<Summary[]>("/summary", load);
+export const useMonitorStatus = () => useSWR<MonitorStatus>("/monitor", load);
 export const useLandmarks = (id: number) =>
   useSWR<Landmarks>(`/clips/${id}/landmarks`, load, { revalidateOnFocus: false });
 

@@ -44,6 +44,7 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | Clips | Replay with landmarks, choose which clips to use |
 | Train | Train on the used clips and see how well it does on held-out ones, for activities and personal styles |
 | Live | Recognise the person, the activity, whose style it is, and when someone is copying another person. Frames are not saved |
+| Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Needs no training. Frames are not saved |
 | Join | Where an invite link leads. Only used on the internet |
 | Pair | Where a phone enters its code. Only used with `phone.sh` |
 
@@ -57,15 +58,23 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | `src/lib/api.ts` | Every call to the backend, and the shape of its replies |
 | `src/lib/recorder.ts` | Countdown sounds and recording a take |
 | `src/lib/use-live.ts` | Sends camera frames for live recognition |
+| `src/lib/use-monitor.ts`, `src/lib/scene.ts` | Sends frames for monitoring, and the shape of what comes back |
+| `src/components/detection-overlay.tsx` | Draws detected boxes over the picture |
 
-Before committing, check both kinds of build:
+Before committing, run the tests and check both kinds of build:
 
 ```sh
 pnpm lint
 pnpm exec tsc --noEmit
+pnpm test
+pnpm test:browser          # first time: pnpm exec playwright install chromium
 pnpm build
 PHONE_BUILD=1 NEXT_PUBLIC_API_URL=/api pnpm build
 ```
+
+`pnpm test` checks the logic in `src/lib/` with Node's own test runner. `pnpm test:browser` builds
+the dashboard and drives the Monitor page in Chromium with a fake camera and a fake backend, in
+`e2e/`, so it needs neither.
 
 This uses a recent Next.js that differs from older guides; read `AGENTS.md` before changing it.
 

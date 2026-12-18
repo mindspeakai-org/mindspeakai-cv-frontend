@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { ErrorNote, PageTitle } from "@/components/ui";
 import { SignedOut, useMe } from "@/lib/api";
 
-export const OWNER_PAGES = ["/activities", "/train", "/live"];
+export const OWNER_PAGES = ["/activities", "/train", "/live", "/monitor"];
 const OPEN_PAGES = ["/join", "/pair"];
 
 /** Shows a page only to people who can use it. The server checks every request as well. */
