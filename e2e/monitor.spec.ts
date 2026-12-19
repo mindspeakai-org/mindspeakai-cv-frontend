@@ -37,30 +37,60 @@ type Backend = {
   times: number[]; // each frame's timestamp_ms
   urls: string[];
   statuses: string[];
+  options: { skeleton: boolean }[];
   connections: number;
   sockets: WebSocketRoute[];
+  requests: { method: string; path: string; query: URLSearchParams; body: unknown }[];
 };
 
-/** Answers like the backend: the API over HTTP, and /monitor finding FOUND in every frame. */
-async function fakeBackend(page: Page, me: object = OWNER): Promise<Backend> {
+/** A frame's size and time, for a backend that follows people to place them and date things. */
+type Frame = { id: number; width: number; height: number; time: number; skeleton: boolean };
+
+/** What a backend that follows people adds: to each observation, and over HTTP. */
+type Human = {
+  observe: (frame: Frame) => object;
+  // An answer to a request, or undefined for the usual one.
+  api: (
+    method: string,
+    path: string,
+    query: URLSearchParams,
+    body: unknown,
+  ) => { status: number; json?: unknown } | undefined;
+};
+
+/**
+ * Answers like the backend: the API over HTTP, and /monitor finding FOUND in every frame.
+ * With `human`, it also follows people, as the backend does with its body pose and face models.
+ */
+async function fakeBackend(page: Page, me: object = OWNER, human?: Human): Promise<Backend> {
   const backend: Backend = {
     frames: 0,
     times: [],
     urls: [],
     statuses: [],
+    options: [],
     connections: 0,
     sockets: [],
+    requests: [],
   };
   await page.route(`${API}/**`, (route) => {
-    const path = new URL(route.request().url()).pathname;
-    const body = path === "/me" ? me : path === "/monitor" ? STATUS : [];
-    return route.fulfill({
-      json: body,
-      headers: {
-        "access-control-allow-origin": new URL(page.url() || "http://localhost:3100").origin,
-        "access-control-allow-credentials": "true",
-      },
-    });
+    const request = route.request();
+    const url = new URL(request.url());
+    const headers = {
+      "access-control-allow-origin": new URL(page.url() || "http://localhost:3100").origin,
+      "access-control-allow-credentials": "true",
+      "access-control-allow-methods": "GET, PUT, DELETE",
+      "access-control-allow-headers": "content-type",
+    };
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    const body = request.postData() ? request.postDataJSON() : undefined;
+    const { pathname: path, searchParams: query } = url;
+    backend.requests.push({ method: request.method(), path, query, body });
+    const answer = human?.api(request.method(), path, query, body);
+    if (answer?.status === 204) return route.fulfill({ status: 204, headers });
+    if (answer) return route.fulfill({ status: answer.status, json: answer.json, headers });
+    const json = path === "/me" ? me : path === "/monitor" ? STATUS : [];
+    return route.fulfill({ json, headers });
   });
   await page.routeWebSocket(/\/monitor\?/, (socket) => {
     backend.connections += 1;
@@ -68,9 +98,16 @@ async function fakeBackend(page: Page, me: object = OWNER): Promise<Backend> {
     backend.urls.push(socket.url());
     const source = new URL(socket.url()).searchParams.get("source");
     let frameId = 0;
+    let skeleton = false;
     socket.onMessage((message) => {
       if (typeof message === "string") {
-        const { camera_status } = JSON.parse(message);
+        const { camera_status, options } = JSON.parse(message);
+        if (options) {
+          backend.options.push(options);
+          skeleton = options.skeleton;
+          socket.send(JSON.stringify({ type: "options", skeleton }));
+          return;
+        }
         backend.statuses.push(camera_status);
         socket.send(JSON.stringify({ type: "status", camera_id: "browser", camera_status }));
         return;
@@ -85,12 +122,13 @@ async function fakeBackend(page: Page, me: object = OWNER): Promise<Backend> {
           bbox: [x1 * width, y1 * height, x2 * width, y2 * height].map(Math.round),
           confidence: 0.87,
         }));
+      const frame = { id: frameId++, width, height, time: message.readDoubleLE(0), skeleton };
       socket.send(
         JSON.stringify({
           type: "observation",
           camera_id: "browser",
-          frame_id: frameId++,
-          timestamp_ms: message.readDoubleLE(0),
+          frame_id: frame.id,
+          timestamp_ms: frame.time,
           source,
           frame_width: width,
           frame_height: height,
@@ -98,6 +136,7 @@ async function fakeBackend(page: Page, me: object = OWNER): Promise<Backend> {
           objects: detections("objects"),
           pets: detections("pets"),
           metrics: { inference_ms: 52.4, processing_fps: 9.6 },
+          ...human?.observe(frame),
         }),
       );
     });
@@ -275,6 +314,8 @@ test("watches a video file like a camera, on the video's clock", async ({ page }
   await page.getByRole("button", { name: "Start monitoring" }).click();
   await expect(page.getByTestId("count-pets")).toHaveText("1");
   await expect(page.getByText("The video has finished.")).toBeVisible();
+  // Nothing is being analysed any more, and the status line says so.
+  await expect(statusLine(page)).toHaveText("Video finished. What is shown is its last frame.");
   expect(backend.urls).toEqual([expect.stringContaining("camera_id=video&source=video")]);
   // Timestamps are the video's position in milliseconds, each later than the last.
   expect(backend.times.length).toBeGreaterThan(3);
@@ -303,4 +344,697 @@ test("is not for contributors", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Not available" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Monitor" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Start monitoring" })).toHaveCount(0);
+});
+
+// A household the fake backend follows. Camera times are epoch ms; these are on 19 December 2026.
+const T0 = Date.UTC(2026, 11, 19, 14, 0, 0);
+const SESSION = "s1";
+type Box = [number, number, number, number]; // fractions of the frame
+type Who = {
+  person_id: number | null;
+  name: string | null;
+  source: "face" | "manual" | null;
+  status: string;
+};
+const NOBODY: Who = { person_id: null, name: null, source: null, status: "unidentified" };
+const SAM: Who = { person_id: 1, name: "Sam", source: "face", status: "recognised" };
+const PEOPLE = [
+  { id: 1, name: "Sam", consented_at: "2026-12-01T10:00:00Z", has_face: true },
+  { id: 2, name: "Alex", consented_at: "2026-12-01T10:00:00Z", has_face: false },
+];
+// Sam's left shoulder is at 20% across and 30% down the frame.
+const SAM_POINTS: Record<number, [number, number]> = {
+  0: [0.3, 0.15], 2: [0.28, 0.13], 5: [0.32, 0.13], 7: [0.26, 0.14], 8: [0.34, 0.14],
+  11: [0.2, 0.3], 12: [0.4, 0.3], 13: [0.17, 0.5], 14: [0.43, 0.5], 15: [0.16, 0.65],
+  16: [0.44, 0.65], 23: [0.24, 0.6], 24: [0.36, 0.6], 25: [0.23, 0.8], 26: [0.37, 0.8],
+  27: [0.23, 0.97], 28: [0.37, 0.97],
+};
+const event = (id: string, kind: string, at: number, more: object = {}) => ({
+  id,
+  session_id: SESSION,
+  kind,
+  at: T0 + at,
+  track_id: null,
+  segment_id: null,
+  person_id: null,
+  previous_person_id: null,
+  name: null,
+  previous_name: null,
+  detail: {},
+  ...more,
+});
+// Already in the session's history when the page asks.
+const HISTORY = [
+  event("e1", "monitoring_started", 0),
+  event("e1b", "coverage_started", 0),
+  event("e2", "person_observed", 2000, { track_id: 7, person_id: 1, name: "Sam" }),
+  event("e3", "posture_changed", 5000, {
+    track_id: 7,
+    person_id: 1,
+    name: "Sam",
+    detail: { from: "standing", to: "sitting" },
+  }),
+];
+// Arriving with frames: one already in the history, and one arriving again and again.
+const RECOGNISED = event("e4", "identity_recognised", 6000, {
+  track_id: 7,
+  person_id: 1,
+  name: "Sam",
+});
+const ENTERED = event("e5", "person_entered", 8000, { track_id: 4, detail: { experimental: true } });
+
+/**
+ * Sam sitting on the left, someone not yet identified standing on the right, and someone just
+ * out of sight. Their order changes every frame, so colours must follow the track, not the order.
+ */
+function household(): Human & {
+  who: Map<string, Who>;
+  doorway: Box | null;
+  segments: Map<number, string>; // a track's segment, when it is no longer seg-<track>
+  ended: boolean; // the live session has ended, so deleting history deletes it too
+  deleted: Set<string>;
+} {
+  const who = new Map<string, Who>([
+    ["seg-7", SAM],
+    ["seg-4", NOBODY],
+    ["seg-9", NOBODY],
+    ["seg-old", NOBODY],
+  ]);
+  const followed = [
+    { id: 7, box: [0.1, 0.1, 0.5, 1.0], posture: "sitting", seconds: 754, observed: 1680 },
+    { id: 4, box: [0.6, 0.2, 0.9, 0.95], posture: "standing", seconds: 18, observed: 18 },
+    { id: 9, box: [0.0, 0.05, 0.08, 0.3], posture: "walking", seconds: 3, observed: 40, lost: true },
+  ] as const;
+  const segment = (id: string, track: number, seconds: object, reliable = true) => ({
+    id,
+    track_id: track,
+    started_at: T0,
+    ended_at: null,
+    reliable,
+    ...who.get(id)!,
+    ended_by: null,
+    seconds,
+  });
+  const scenario = {
+    who,
+    doorway: null as Box | null,
+    segments: new Map<number, string>(),
+    ended: false,
+    deleted: new Set<string>(),
+    observe(frame: Frame) {
+      const px = ([x1, y1, x2, y2]: readonly number[]) =>
+        [x1 * frame.width, y1 * frame.height, x2 * frame.width, y2 * frame.height].map(Math.round);
+      const segmentOf = (id: number) => scenario.segments.get(id) ?? `seg-${id}`;
+      const tracks = followed.map((person) => ({
+        track_id: person.id,
+        segment_id: segmentOf(person.id),
+        state: "lost" in person ? "lost" : "confirmed",
+        observed: !("lost" in person),
+        bbox: px(person.box),
+        confidence: "lost" in person ? null : 0.91,
+        crowded: false,
+        identity: who.get(segmentOf(person.id)),
+        posture: { state: person.posture, since: T0, seconds: person.seconds },
+        observed_seconds: person.observed,
+        first_seen: T0 + 2000,
+        pose: {
+          available: person.id === 7,
+          ...(frame.skeleton &&
+            person.id === 7 && {
+              points: Array.from({ length: 33 }, (_, index) => {
+                const [x, y] = SAM_POINTS[index] ?? [0, 0];
+                return [x * frame.width, y * frame.height, SAM_POINTS[index] ? 0.9 : 0];
+              }),
+            }),
+        },
+      }));
+      if (frame.id % 2) tracks.reverse();
+      return {
+        session_id: SESSION,
+        room: {
+          occupancy: "occupied",
+          since: frame.time - 65_000,
+          visible: 2,
+          followed: 2,
+          missing: 1,
+          tentative: 0,
+          left: 1,
+          occupied_seconds: 65,
+          last_person_at: T0 + 9000,
+          covered_seconds: 3725,
+          gaps: 1,
+          recognition: "on",
+        },
+        tracks,
+        events: [
+          ...(frame.id === 0 ? [HISTORY[3]] : []),
+          ...(frame.id < 4 ? [RECOGNISED] : []),
+          ...(frame.id === 5 ? [ENTERED] : []),
+        ],
+        metrics: {
+          inference_ms: 52.4,
+          processing_fps: 9.6,
+          tracking_ms: 3.2,
+          pose_ms: 21.6,
+          face_ms: 14.4,
+          poses: 1,
+          faces: 1,
+        },
+      };
+    },
+    api(method: string, path: string, query: URLSearchParams, body: unknown) {
+      if (path === "/people") return { status: 200, json: PEOPLE };
+      if (path === "/monitor/summary")
+        return {
+          status: 200,
+          json: {
+            date: query.get("date"),
+            timezone: query.get("tz"),
+            people: [
+              {
+                person_id: 1,
+                name: "Sam",
+                seconds: { sitting: 4440, standing: 300, walking: 1320, lying: 0, unknown: 0 },
+                observed_seconds: 6060,
+              },
+              {
+                person_id: null,
+                name: null,
+                seconds: { sitting: 0, standing: 600, walking: 120, lying: 0, unknown: 45 },
+                observed_seconds: 765,
+              },
+            ],
+            room: {
+              occupied_seconds: 6500,
+              empty_seconds: 900,
+              uncertain_seconds: 100,
+              paused_seconds: 600,
+              unavailable_seconds: 0,
+              covered_seconds: 7500,
+              gaps: 1,
+            },
+          },
+        };
+      if (path === "/monitor/sessions")
+        return {
+          status: 200,
+          json:
+            query.get("source") === "video"
+              ? [
+                  {
+                    id: "v1",
+                    camera_id: "video",
+                    source: "video",
+                    started_at: 0,
+                    ended_at: 151_000,
+                    last_seen_at: 151_000,
+                    live: false,
+                  },
+                ]
+              : [
+                  {
+                    id: SESSION,
+                    camera_id: "browser",
+                    source: "camera",
+                    started_at: T0,
+                    ended_at: null,
+                    last_seen_at: T0 + 60_000,
+                    live: true,
+                  },
+                  {
+                    id: "s0",
+                    camera_id: "browser",
+                    source: "camera",
+                    started_at: T0 - 86_400_000,
+                    ended_at: T0 - 82_800_000,
+                    last_seen_at: T0 - 82_800_000,
+                    live: false,
+                  },
+                ],
+        };
+      if (path === `/monitor/sessions/${SESSION}` && scenario.deleted.has(SESSION))
+        return { status: 404, json: { detail: "Session not found" } };
+      if (path === `/monitor/sessions/${SESSION}`)
+        return {
+          status: 200,
+          json: {
+            session: {
+              id: SESSION,
+              camera_id: "browser",
+              source: "camera",
+              started_at: T0,
+              ended_at: null,
+              last_seen_at: T0,
+              live: true,
+            },
+            segments: [
+              segment("seg-7", 7, { sitting: 754, standing: 5 }),
+              segment("seg-4", 4, { standing: 18 }),
+            ],
+            events: HISTORY,
+            room: [{ state: "occupied", started_at: T0, ended_at: null }],
+          },
+        };
+      if (path === "/monitor/sessions/s0" && method === "GET")
+        return {
+          status: 200,
+          json: {
+            session: {
+              id: "s0",
+              camera_id: "browser",
+              source: "camera",
+              started_at: T0 - 86_400_000,
+              ended_at: T0 - 82_800_000,
+              last_seen_at: T0 - 82_800_000,
+              live: false,
+            },
+            segments: [segment("seg-old", 2, { lying: 1800 }, false)],
+            events: [],
+            room: [],
+          },
+        };
+      if (path === "/monitor/sessions/s0" && method === "DELETE") return { status: 204 };
+      if (path === "/monitor/history" && method === "DELETE") {
+        if (scenario.ended) scenario.deleted.add(SESSION);
+        return { status: 200, json: { deleted_sessions: 1 } };
+      }
+      if (path === "/monitor/sessions/v1")
+        return {
+          status: 200,
+          json: {
+            session: {
+              id: "v1",
+              camera_id: "video",
+              source: "video",
+              started_at: 0,
+              ended_at: 151_000,
+              last_seen_at: 151_000,
+              live: false,
+            },
+            segments: [],
+            events: [
+              event("v-e1", "monitoring_started", 0, { session_id: "v1", at: 0 }),
+              // Named afterwards: timed by the clock, not by the video.
+              event("v-e2", "identity_assigned", 0, {
+                session_id: "v1",
+                track_id: 2,
+                person_id: 1,
+                name: "Sam",
+                detail: { later: true },
+              }),
+            ],
+            room: [],
+          },
+        };
+      const assigned = path.match(/^\/monitor\/segments\/(.+)\/person$/);
+      if (assigned && method === "PUT") {
+        const id = decodeURIComponent(assigned[1]);
+        const { person_id } = body as { person_id: number | null };
+        if (person_id === 1 && id !== "seg-7" && id !== "seg-old")
+          return { status: 409, json: { detail: "Sam is already Person #7 at this time." } };
+        const person = PEOPLE.find((p) => p.id === person_id);
+        who.set(
+          id,
+          person
+            ? { person_id: person.id, name: person.name, source: "manual", status: "assigned" }
+            : { person_id: null, name: null, source: "manual", status: "cleared" },
+        );
+        return { status: 200, json: segment(id, 0, {}) };
+      }
+      if (path === "/monitor/doorway") {
+        if (method === "PUT") scenario.doorway = (body as { box: Box }).box;
+        if (method === "DELETE") {
+          scenario.doorway = null;
+          return { status: 204 };
+        }
+        return { status: 200, json: { camera_id: "browser", box: scenario.doorway } };
+      }
+      return undefined;
+    },
+  };
+  return scenario;
+}
+
+const card = (page: Page, track: number) =>
+  page.locator(`[data-testid=person-card][data-track="${track}"]`);
+
+test.describe("following people", () => {
+  test.use({ permissions: ["camera"], timezoneId: "UTC" });
+
+  test("each person keeps a colour and a label, lined up with the picture", async ({ page }) => {
+    const backend = await fakeBackend(page, OWNER, household());
+    await start(page);
+    const overlay = page.getByTestId("overlay");
+    const sam = overlay.locator("[data-track='7']");
+    const other = overlay.locator("[data-track='4']");
+    await expect(sam).toHaveText("#7 · Sam · Sitting 12m 34s");
+    await expect(other).toHaveText("#4 · Standing 18s");
+    // People followed aren't drawn twice: no plain boxes are left for them.
+    await expect(overlay.locator("[data-category=people]:not([data-track])")).toHaveCount(0);
+    for (let round = 0; round < 2; round++) {
+      await expect(sam).toHaveCSS("border-top-color", "rgb(181, 229, 80)");
+      await expect(other).toHaveCSS("border-top-color", "rgb(79, 209, 165)");
+      const frames = backend.frames;
+      await expect.poll(() => backend.frames).toBeGreaterThan(frames + 2); // and again, later
+    }
+    // Someone out of sight is where they should be, dashed and faded.
+    const lost = overlay.locator("[data-track='9']");
+    await expect(lost).toHaveAttribute("data-observed", "false");
+    await expect(lost).toHaveCSS("border-top-style", "dashed");
+    await expect(lost).toHaveText("#9 · Walking 3s · out of sight");
+    await expect(sam).toHaveCSS("border-top-style", "solid");
+
+    // Sam is at 10-50% across and 10-100% down; the mirrored preview puts him at 50-90%.
+    const video = (await page.getByLabel("Camera preview").boundingBox())!;
+    const box = (await sam.boundingBox())!;
+    for (const [found, expected] of [
+      [box.x, video.x + 0.5 * video.width],
+      [box.x + box.width, video.x + 0.9 * video.width],
+      [box.y, video.y + 0.1 * video.height],
+      [box.y + box.height, video.y + video.height],
+    ])
+      expect(Math.abs(found - expected)).toBeLessThan(2);
+
+    // Labels show only the parts chosen.
+    await page.getByLabel("Names").uncheck();
+    await expect(sam).toHaveText("#7 · Sitting 12m 34s");
+    await page.getByLabel("Posture").uncheck();
+    await page.getByLabel("Show confidence").check();
+    await expect(sam).toHaveText("#7 · 91%");
+    await page.getByLabel("Track labels").uncheck();
+    await expect(sam).toHaveText("");
+    await expect(page.getByLabel("Names")).toBeDisabled();
+    await page.getByLabel("People").uncheck();
+    await expect(overlay.locator("[data-track]")).toHaveCount(0);
+  });
+
+  test("skeletons are asked for, and drawn, only when chosen", async ({ page }) => {
+    const backend = await fakeBackend(page, OWNER, household());
+    await start(page);
+    // Asked for on connecting, and the backend's answer is not taken for a frame's.
+    await expect.poll(() => backend.options).toEqual([{ skeleton: false }]);
+    await expect(page.getByTestId("overlay").locator("[data-track='7']")).toBeVisible();
+    await expect(page.locator("[data-skeleton]")).toHaveCount(0);
+    expect(backend.statuses).toEqual([]);
+
+    await page.getByLabel("Skeletons").check();
+    await expect.poll(() => backend.options).toEqual([{ skeleton: false }, { skeleton: true }]);
+    const skeleton = page.locator("[data-skeleton='7']");
+    await expect(skeleton).toBeVisible();
+    await expect(skeleton.locator("line")).toHaveCount(16);
+    // The left shoulder, 20% across and 30% down, shows at 80% across a mirrored preview.
+    const video = (await page.getByLabel("Camera preview").boundingBox())!;
+    const shoulder = (await skeleton.locator("circle").first().boundingBox())!;
+    const middle = { x: shoulder.x + shoulder.width / 2, y: shoulder.y + shoulder.height / 2 };
+    expect(Math.abs(middle.x - (video.x + 0.8 * video.width))).toBeLessThan(2);
+    expect(Math.abs(middle.y - (video.y + 0.3 * video.height))).toBeLessThan(2);
+    // Frames keep coming: the options answer didn't stall the loop.
+    const frames = backend.frames;
+    await expect.poll(() => backend.frames).toBeGreaterThan(frames + 3);
+
+    await page.getByLabel("Skeletons").uncheck();
+    await expect.poll(() => backend.options).toEqual([
+      { skeleton: false },
+      { skeleton: true },
+      { skeleton: false },
+    ]);
+    await expect(page.locator("[data-skeleton]")).toHaveCount(0);
+  });
+
+  test("a card for each person: what they do, for how long, and who they are", async ({
+    page,
+  }) => {
+    const backend = await fakeBackend(page, OWNER, household());
+    await start(page);
+    await expect(page.getByTestId("person-card")).toHaveCount(3);
+    const sam = card(page, 7);
+    await expect(sam.getByRole("heading")).toHaveText("Sam");
+    for (const text of [
+      "Sitting for 12m 34s",
+      "Observed for 28m",
+      "Sitting today: 1h 14m",
+      "Walking today: 22m",
+      "Recognised by face",
+    ])
+      await expect(sam).toContainText(text);
+    const other = card(page, 4);
+    await expect(other.getByRole("heading")).toHaveText("Person #4");
+    await expect(other).toContainText("Standing for 18s");
+    await expect(other).toContainText("Not enough evidence yet");
+    await expect(other.getByRole("button", { name: "Assign identity" })).toBeVisible();
+    await expect(card(page, 9)).toContainText("out of sight");
+    // More on request.
+    await sam.getByText("Details").click();
+    await expect(sam.getByTestId("segment-postures")).toHaveText("Sitting 12m 34s · Standing 5s");
+    await expect(sam).toContainText("First seen14:00:02");
+
+    // Today is asked for where the browser is.
+    const asked = backend.requests.find((request) => request.path === "/monitor/summary")!;
+    expect(asked.query.get("tz")).toBe("UTC");
+    expect(asked.query.get("date")).toBe(new Date().toISOString().slice(0, 10));
+
+    // The room, and how well the backend keeps up.
+    await expect(page.getByTestId("occupancy")).toHaveText("Occupied");
+    await expect(page.getByTestId("occupancy-detail")).toHaveText("Someone is here. For 1m 5s.");
+    await expect(page.getByTestId("room-household")).toHaveText("Sam");
+    await expect(page.getByTestId("room-not-identified")).toHaveText("2");
+    await expect(page.getByTestId("room-watched")).toHaveText("1h 2m");
+    await expect(page.getByTestId("room-gaps")).toHaveText("1 (paused or camera lost)");
+    await expect(page.getByTestId("health-tracking")).toHaveText("3 ms a frame");
+    await expect(page.getByTestId("health-body-pose")).toHaveText("22 ms a frame");
+    await expect(page.getByTestId("health-faces")).toHaveText("14 ms a frame");
+  });
+
+  test("the owner can say who someone is, correct it and clear it", async ({ page }) => {
+    const backend = await fakeBackend(page, OWNER, household());
+    await start(page);
+    const other = card(page, 4);
+    const puts = () => backend.requests.filter((request) => request.method === "PUT");
+
+    await other.getByRole("button", { name: "Assign identity" }).click();
+    await other.getByLabel("Who is Person #4?").selectOption("Alex");
+    await other.getByRole("button", { name: "Save" }).click();
+    await expect(other.getByRole("heading")).toHaveText("Alex");
+    await expect(other).toContainText("Assigned by you");
+    expect(puts()).toEqual([
+      expect.objectContaining({ path: "/monitor/segments/seg-4/person", body: { person_id: 2 } }),
+    ]);
+
+    // Someone who is already someone else at the same time is refused, and the reason shown.
+    await other.getByRole("button", { name: "Correct" }).click();
+    await other.getByLabel("Who is Alex?").selectOption("Sam");
+    await other.getByRole("button", { name: "Save" }).click();
+    await expect(other.getByRole("alert")).toHaveText("Sam is already Person #7 at this time.");
+    await expect(other.getByRole("heading")).toHaveText("Alex");
+
+    await other.getByLabel("Who is Alex?").selectOption("Nobody in particular");
+    await other.getByRole("button", { name: "Save" }).click();
+    await expect(other.getByRole("heading")).toHaveText("Person #4");
+    await expect(other).toContainText("Nobody in particular, as you said");
+    await expect(other.getByRole("alert")).toHaveCount(0);
+    expect(puts().map((request) => request.body)).toEqual([
+      { person_id: 2 },
+      { person_id: 1 },
+      { person_id: null },
+    ]);
+  });
+
+  test("the timeline joins the history with what arrives live, once each", async ({ page }) => {
+    await fakeBackend(page, OWNER, household());
+    await start(page);
+    const lines = page.getByTestId("timeline").locator("li");
+    await expect(lines).toHaveText([
+      /^14:00:08\s*Person #4 came in through the doorway\s*experimental$/,
+      /^14:00:06\s*Sam recognised$/,
+      /^14:00:05\s*Sam started sitting$/,
+      /^14:00:02\s*Sam came into view$/,
+      /^14:00:00\s*Monitoring started$/,
+    ]);
+  });
+
+  test("daily activity, for each person and the room", async ({ page }) => {
+    await fakeBackend(page, OWNER, household());
+    await page.goto("/monitor");
+    const rows = page.getByTestId("day-person");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText("SamObserved 1h 41m");
+    for (const text of [
+      "Sitting1h 14m",
+      "Standing5m",
+      "Walking22m",
+      "Lying down0s",
+      "Uncertain posture0s",
+    ])
+      await expect(rows.first()).toContainText(text);
+    await expect(rows.nth(1)).toContainText("Unidentified peopleObserved 12m 45s");
+    await expect(rows.nth(1)).toContainText("Uncertain posture45s");
+    const room = page.getByTestId("day-room");
+    await expect(room).toContainText("Watched 2h 5m, 1 gap");
+    for (const text of [
+      "Occupied1h 48m",
+      "Empty15m",
+      "Not sure1m 40s",
+      "Paused10m",
+      "Camera unavailable0s",
+    ])
+      await expect(room).toContainText(text);
+    await expect(page.getByLabel("Day", { exact: true })).toHaveValue(new Date().toISOString().slice(0, 10));
+    await expect(page.getByText("Recorded videos never count.")).toBeVisible();
+  });
+
+  test("nobody is shown as here while paused or without a camera", async ({ page }) => {
+    await fakeBackend(page, OWNER, household());
+    await start(page);
+    await expect(page.getByTestId("person-card")).toHaveCount(3);
+    await page.getByRole("button", { name: "Pause" }).click();
+    await expect(page.getByTestId("occupancy")).toHaveText("Paused");
+    await expect(page.getByTestId("person-card")).toHaveCount(0);
+    await expect(page.getByTestId("overlay")).toHaveCount(0);
+    await expect(
+      page.getByText("Paused. Nobody is followed until monitoring resumes."),
+    ).toBeVisible();
+    // What happened stays, though.
+    await expect(page.getByTestId("timeline").locator("li")).not.toHaveCount(0);
+
+    await page.getByRole("button", { name: "Resume" }).click();
+    await expect(page.getByTestId("occupancy")).toHaveText("Occupied");
+    await expect(page.getByTestId("person-card")).toHaveCount(3);
+
+    await page.evaluate(() => {
+      const [stream] = (window as unknown as { streams: MediaStream[] }).streams;
+      stream.getVideoTracks()[0].dispatchEvent(new Event("ended"));
+    });
+    await expect(page.getByTestId("occupancy")).toHaveText("Can't tell");
+    await expect(page.getByTestId("person-card")).toHaveCount(0);
+    await expect(page.getByTestId("overlay")).toHaveCount(0);
+  });
+
+  test("past sessions can be looked at, corrected and deleted", async ({ page }) => {
+    const backend = await fakeBackend(page, OWNER, household());
+    await page.goto("/monitor");
+    const sessions = page.getByTestId("session");
+    await expect(sessions).toHaveCount(2);
+    await expect(sessions.first()).toContainText("Live");
+    await sessions.nth(1).getByRole("button", { name: "Open" }).click();
+    const detail = page.getByTestId("session-detail");
+    const segment = detail.getByTestId("segment");
+    await expect(segment).toContainText("Person #2");
+    await expect(segment).toContainText("Lying down 30m");
+    await expect(segment).toContainText("It may have mixed up two people here.");
+    await segment.getByRole("button", { name: "Assign identity" }).click();
+    await segment.getByLabel("Who is Person #2?").selectOption("Sam");
+    await segment.getByRole("button", { name: "Save" }).click();
+    await expect(segment).toContainText("Sam");
+    await expect(segment).toContainText("Assigned by you");
+    expect(backend.requests).toContainEqual(
+      expect.objectContaining({
+        method: "PUT",
+        path: "/monitor/segments/seg-old/person",
+        body: { person_id: 1 },
+      }),
+    );
+    await detail.getByRole("button", { name: "Delete this session" }).click();
+    await detail.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(detail).toHaveCount(0);
+    expect(backend.requests).toContainEqual(
+      expect.objectContaining({ method: "DELETE", path: "/monitor/sessions/s0" }),
+    );
+
+    // Recorded videos are kept apart from the household's history.
+    await page.getByRole("button", { name: "Recorded videos" }).click();
+    await expect(page.getByText("Recorded video — not household history.")).toBeVisible();
+    await expect(sessions).toHaveText([/Recorded video, 2m 31s watched/]);
+
+    await page.getByRole("button", { name: "Delete history" }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByText("Deleted 1 session.")).toBeVisible();
+    expect(backend.requests).toContainEqual(
+      expect.objectContaining({ method: "DELETE", path: "/monitor/history" }),
+    );
+  });
+
+  test("a doorway can be drawn, saved and cleared", async ({ page }) => {
+    const human = household();
+    const backend = await fakeBackend(page, OWNER, human);
+    await start(page);
+    await page.locator("summary", { hasText: "Doorway" }).click();
+    await page.getByRole("button", { name: "Draw doorway" }).click();
+    const preview = page.getByLabel("Camera preview");
+    await preview.evaluate((element) => element.scrollIntoView({ block: "center" }));
+    const video = (await preview.boundingBox())!;
+    // Drawn over the left of a mirrored preview: the right of the frame.
+    await page.mouse.move(video.x + 0.1 * video.width, video.y + 0.2 * video.height);
+    await page.mouse.down();
+    await page.mouse.move(video.x + 0.3 * video.width, video.y + 0.8 * video.height, { steps: 5 });
+    await page.mouse.up();
+    await page.getByRole("button", { name: "Save doorway" }).click();
+    await expect.poll(() => human.doorway).not.toBeNull();
+    const [x1, y1, x2, y2] = human.doorway!;
+    for (const [found, expected] of [
+      [x1, 0.7],
+      [y1, 0.2],
+      [x2, 0.9],
+      [y2, 0.8],
+    ])
+      expect(Math.abs(found - expected)).toBeLessThan(0.01);
+    const shown = (await page.getByTestId("doorway").boundingBox())!;
+    expect(Math.abs(shown.x - (video.x + 0.1 * video.width))).toBeLessThan(2);
+    await page.getByRole("button", { name: "Clear doorway" }).click();
+    await expect(page.getByTestId("doorway")).toHaveCount(0);
+    expect(backend.requests).toContainEqual(
+      expect.objectContaining({ method: "DELETE", path: "/monitor/doorway" }),
+    );
+  });
+
+  test("nothing out of date stays on screen", async ({ page }) => {
+    const human = household();
+    await fakeBackend(page, OWNER, human);
+    await start(page);
+
+    // A form open for one stretch of someone closes when that stretch ends, so a choice made
+    // for it can't land on the next.
+    await card(page, 4).getByRole("button", { name: "Assign identity" }).click();
+    await expect(page.getByLabel("Who is Person #4?")).toBeVisible();
+    human.who.set("seg-4b", NOBODY);
+    human.segments.set(4, "seg-4b");
+    await expect(page.getByLabel("Who is Person #4?")).toHaveCount(0);
+    await expect(card(page, 4).getByRole("button", { name: "Assign identity" })).toBeVisible();
+
+    // Once a session's history is deleted, what happened in it goes from the page too.
+    await page.getByRole("button", { name: "Stop" }).click();
+    await expect(page.getByTestId("timeline").locator("li")).not.toHaveCount(0);
+    human.ended = true;
+    await page.getByRole("button", { name: "Delete history" }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByText("This session's history has been deleted.")).toBeVisible();
+    await expect(page.getByTestId("timeline")).toHaveCount(0);
+
+    // A correction made later to a recorded video is timed by the clock, not as a place in it.
+    await page.getByRole("button", { name: "Recorded videos" }).click();
+    await page.getByTestId("session").getByRole("button", { name: "Open" }).click();
+    const detail = page.getByTestId("session-detail");
+    await expect(detail.locator("li", { hasText: "Monitoring started" }).locator("time")).toHaveText(
+      "00:00",
+    );
+    await expect(detail.locator("li", { hasText: "assigned to Sam" }).locator("time")).toHaveText(
+      "14:00:00",
+    );
+  });
+
+  test("fits a phone without spilling sideways", async ({ page }) => {
+    await fakeBackend(page, OWNER, household());
+    await page.setViewportSize({ width: 390, height: 844 });
+    await start(page);
+    await expect(page.getByTestId("person-card")).toHaveCount(3);
+    await card(page, 4).getByRole("button", { name: "Assign identity" }).click();
+    await card(page, 7).getByText("Details").click();
+    await page.getByLabel("Skeletons").check();
+    await expect(page.getByTestId("timeline").locator("li")).toHaveCount(5);
+    await expect(page.getByTestId("day-person")).toHaveCount(2);
+    await page.getByTestId("session").nth(1).getByRole("button", { name: "Open" }).click();
+    await expect(page.getByTestId("segment")).toBeVisible();
+    await page.locator("summary", { hasText: "Doorway" }).click();
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width).toBeLessThanOrEqual(390);
+  });
 });

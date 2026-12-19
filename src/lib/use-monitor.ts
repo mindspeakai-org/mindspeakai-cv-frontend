@@ -2,15 +2,20 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { monitorUrl } from "./api";
 import {
   CLOSED,
+  NO_COSTS,
   Recent,
+  readObservation,
   retryDelay,
   type CameraStatus,
+  type MonitorEvent,
   type MonitorMessage,
   type Observation,
+  type PartCosts,
 } from "./scene";
 
 const MAX_RATE = 15; // frames a second; people and objects don't need more
 const LONGEST = 640; // pixels along the longer side; the detector looks at 416
+const KEPT_EVENTS = 500; // as many as the backend keeps of a session's history
 
 /** off: not started. live: frames are being analysed. ended: stopped for a reason in `error`. */
 export type Connection = "off" | "connecting" | "live" | "reconnecting" | "ended";
@@ -22,23 +27,41 @@ export type MonitorOptions = {
   available: boolean; // the camera or video is there to send from
   cameraId: string;
   source: Observation["source"];
+  skeleton: boolean; // ask for body points, which make each answer larger
 };
 
 /**
  * Sends frames from a camera or video to the backend's /monitor and returns what it found.
  * Each frame waits for the answer to the one before, so a slow computer analyses fewer frames
  * instead of falling behind. Pausing stops sending; nothing is analysed until it resumes.
+ *
+ * What happened (events) is gathered from every answer, so none is missed between renders, and
+ * kept after stopping, with the session it belongs to, until the next session replaces them.
  */
-export function useMonitor({ video, running, paused, available, cameraId, source }: MonitorOptions) {
+export function useMonitor({
+  video,
+  running,
+  paused,
+  available,
+  cameraId,
+  source,
+  skeleton,
+}: MonitorOptions) {
   const [observation, setObservation] = useState<Observation | null>(null);
   const [connection, setConnection] = useState<Connection>("off");
   const [error, setError] = useState<string | null>(null);
   const [roundTrip, setRoundTrip] = useState<number | null>(null);
+  const [costs, setCosts] = useState<PartCosts>(NO_COSTS);
+  const [events, setEvents] = useState<MonitorEvent[]>([]);
+  const [session, setSession] = useState<{ id: string; source: Observation["source"] } | null>(
+    null,
+  );
   // Read by the frame loop without reconnecting each time they change.
   const sending = useRef(false);
   const socketRef = useRef<WebSocket | null>(null);
   const sendFrame = useRef<() => void>(() => {});
   const status = useRef<CameraStatus>("active");
+  const wantSkeleton = useRef(skeleton);
 
   useEffect(() => {
     if (!running) return;
@@ -51,6 +74,7 @@ export function useMonitor({ video, running, paused, available, cameraId, source
     let sentAt = 0;
     let lastVideoTime = -1;
     const trips = new Recent();
+    const parts = { tracking_ms: new Recent(), pose_ms: new Recent(), face_ms: new Recent() };
     const canvas = document.createElement("canvas");
 
     async function send() {
@@ -91,22 +115,47 @@ export function useMonitor({ video, running, paused, available, cameraId, source
         setError(null);
         setConnection("live");
         if (status.current !== "active") socket.send(JSON.stringify({ camera_status: status.current }));
+        socket.send(JSON.stringify({ options: { skeleton: wantSkeleton.current } }));
         void send();
       };
       socket.onmessage = (event) => {
         if (stopped) return;
         const message: MonitorMessage = JSON.parse(event.data);
-        if (message.type === "status") return;
+        // Only an observation answers a frame. Anything else, such as a status, is just noted.
+        if (message.type !== "observation") return;
         waiting = false;
         trips.add(performance.now() - sentAt);
         setRoundTrip(trips.median());
-        setObservation(message);
+        const seen = readObservation(message);
+        for (const [name, recent] of Object.entries(parts)) {
+          const ms = seen.metrics[name as keyof PartCosts];
+          if (ms !== undefined) recent.add(ms);
+        }
+        setCosts({
+          tracking_ms: parts.tracking_ms.mean(),
+          pose_ms: parts.pose_ms.mean(),
+          face_ms: parts.face_ms.mean(),
+        });
+        if (seen.session_id) {
+          const id = seen.session_id;
+          setSession((now) => (now?.id === id ? now : { id, source: seen.source }));
+        }
+        // Kept for one session at a time: a new session starts afresh.
+        if (seen.events.length > 0)
+          setEvents((now) =>
+            [...now.filter((e) => e.session_id === seen.session_id), ...seen.events].slice(
+              -KEPT_EVENTS,
+            ),
+          );
+        // An answer to a frame sent before pausing is no longer what is in view.
+        if (status.current === "active") setObservation(seen);
         const rest = Math.max(0, 1000 / MAX_RATE - (performance.now() - sentAt));
         timer = setTimeout(send, rest);
       };
       socket.onclose = (event) => {
         if (stopped) return;
         clearTimeout(timer);
+        setObservation(null); // nothing is in view until the backend answers again
         const known = CLOSED[event.code];
         if (known && !known.retry) {
           setConnection("ended");
@@ -136,6 +185,12 @@ export function useMonitor({ video, running, paused, available, cameraId, source
 
   // Pausing, or losing the picture, stops frames and tells the backend why.
   const now: CameraStatus = paused ? "paused" : available ? "active" : "disconnected";
+  // What was in view before is out of date once that changes, either way.
+  const [shownWhile, setShownWhile] = useState(now);
+  if (shownWhile !== now) {
+    setShownWhile(now);
+    setObservation(null);
+  }
   useEffect(() => {
     sending.current = now === "active";
     if (status.current === now) return;
@@ -145,5 +200,14 @@ export function useMonitor({ video, running, paused, available, cameraId, source
     if (now === "active") sendFrame.current();
   }, [now]);
 
-  return { observation, connection, error, roundTrip, cameraStatus: now };
+  // Asking for skeletons, or no longer, takes effect from the next answer.
+  useEffect(() => {
+    if (wantSkeleton.current === skeleton) return;
+    wantSkeleton.current = skeleton;
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify({ options: { skeleton } }));
+  }, [skeleton]);
+
+  return { observation, connection, error, roundTrip, costs, cameraStatus: now, events, session };
 }

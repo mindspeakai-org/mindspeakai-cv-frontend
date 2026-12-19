@@ -15,6 +15,96 @@ export type Detection = {
   confidence: number;
 };
 
+export type Posture = "sitting" | "standing" | "walking" | "lying" | "unknown";
+export type Occupancy = "occupied" | "empty" | "uncertain" | "unavailable" | "paused";
+
+/**
+ * How sure the backend is of who someone is. unknown: a face seen often that matches nobody
+ * enrolled, so a visitor. ambiguous: faces of two people, or someone already in view.
+ * suspended: overlapping another person, so on hold.
+ */
+export type IdentityStatus =
+  "unidentified" | "recognised" | "assigned" | "cleared" | "unknown" | "ambiguous" | "suspended";
+
+export type Identity = {
+  person_id: number | null;
+  name: string | null;
+  source: "face" | "manual" | null;
+  status: IdentityStatus;
+};
+
+/** Times in ms are frame times, like timestamp_ms. Seconds are lengths of time. */
+export type TrackedPerson = {
+  track_id: number; // for this camera and session only, never reused
+  segment_id: string; // the stretch of the track an identity belongs to
+  state: "confirmed" | "lost"; // lost: not seen in this frame
+  observed: boolean; // false: the box is where they are expected to be
+  bbox: Detection["bbox"];
+  confidence: number | null;
+  crowded: boolean; // overlapping someone, so identity is on hold
+  identity: Identity;
+  posture: { state: Posture; since: number | null; seconds: number };
+  observed_seconds: number;
+  first_seen: number;
+  // 33 MediaPipe points [x px, y px, visibility], only while skeletons are asked for.
+  pose: { available: boolean; points?: [number, number, number][] };
+};
+
+export type RoomState = {
+  occupancy: Occupancy;
+  since: number;
+  visible: number; // person detections in this frame
+  followed: number; // confirmed people seen in this frame
+  missing: number; // confirmed people briefly out of sight
+  tentative: number; // boxes not yet confirmed as people
+  left: number; // people followed and gone this session
+  occupied_seconds: number | null;
+  last_person_at: number | null;
+  covered_seconds: number; // time actually watched this session
+  gaps: number; // pauses, lost camera
+  recognition: "on" | "off" | "nobody_enrolled";
+};
+
+export type EventKind =
+  | "monitoring_started"
+  | "monitoring_stopped"
+  | "coverage_started"
+  | "coverage_ended"
+  | "person_observed"
+  | "person_left"
+  | "person_entered"
+  | "person_exited"
+  | "room_occupied"
+  | "room_empty"
+  | "posture_changed"
+  | "identity_recognised"
+  | "identity_assigned"
+  | "identity_corrected"
+  | "identity_cleared"
+  | "identity_suspended";
+
+/** Something that happened. `at` is a frame time: epoch ms from a camera, the place in a video. */
+export type MonitorEvent = {
+  id: string;
+  session_id: string;
+  kind: EventKind;
+  at: number;
+  track_id: number | null;
+  segment_id: string | null;
+  person_id: number | null;
+  previous_person_id: number | null;
+  name: string | null;
+  previous_name: string | null;
+  detail: {
+    reason?: string;
+    from?: Posture;
+    to?: Posture;
+    experimental?: boolean; // doorway events
+    segment?: string;
+    later?: boolean; // a correction made afterwards: `at` is when it was made, by the clock
+  };
+};
+
 export type Observation = {
   type: "observation";
   camera_id: string;
@@ -26,7 +116,21 @@ export type Observation = {
   people: Detection[];
   objects: Detection[];
   pets: Detection[];
-  metrics: { inference_ms: number; processing_fps: number | null };
+  metrics: {
+    inference_ms: number;
+    processing_fps: number | null;
+    // Only from a backend that follows people.
+    tracking_ms?: number;
+    pose_ms?: number;
+    face_ms?: number;
+    poses?: number;
+    faces?: number;
+  };
+  // Null or empty from a backend that only finds things, without following people.
+  session_id: string | null;
+  room: RoomState | null;
+  tracks: TrackedPerson[];
+  events: MonitorEvent[]; // new in this frame, though possibly dated earlier
 };
 
 export type CameraStatus = "active" | "paused" | "disconnected";
@@ -38,7 +142,25 @@ export type StatusMessage = {
   timestamp_ms: number; // when it changed, epoch milliseconds
 };
 
-export type MonitorMessage = Observation | StatusMessage;
+/** The answer to asking for skeletons, or not. */
+export type OptionsMessage = { type: "options"; skeleton: boolean };
+
+export type MonitorMessage = Observation | StatusMessage | OptionsMessage;
+
+type Following = "session_id" | "room" | "tracks" | "events";
+
+/** Fills in what a backend that doesn't follow people leaves out. */
+export function readObservation(
+  message: Omit<Observation, Following> & Partial<Pick<Observation, Following>>,
+): Observation {
+  return {
+    ...message,
+    session_id: message.session_id ?? null,
+    room: message.room ?? null,
+    tracks: message.tracks ?? [],
+    events: message.events ?? [],
+  };
+}
 
 export const CATEGORIES = ["people", "objects", "pets"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -73,7 +195,7 @@ export function countLabels(found: Detection[]): [string, number][] {
   return [...counts].sort(([a, m], [b, n]) => n - m || a.localeCompare(b));
 }
 
-/** The middle of the last few values, to show a steady number. Null until there is one. */
+/** The last few values, to show a steady number. Null until there is one. */
 export class Recent {
   private values: number[] = [];
   private readonly size: number;
@@ -94,10 +216,24 @@ export class Recent {
     return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
   }
 
+  mean(): number | null {
+    if (this.values.length === 0) return null;
+    return this.values.reduce((sum, value) => sum + value, 0) / this.values.length;
+  }
+
   clear(): void {
     this.values = [];
   }
 }
+
+/** What following people costs a frame, on average lately: pose and faces skip most frames. */
+export type PartCosts = {
+  tracking_ms: number | null;
+  pose_ms: number | null;
+  face_ms: number | null;
+};
+
+export const NO_COSTS: PartCosts = { tracking_ms: null, pose_ms: null, face_ms: null };
 
 /** Waits between attempts to reconnect: 1, 2, 4 and 8 seconds, then every 10. */
 export function retryDelay(attempt: number): number {

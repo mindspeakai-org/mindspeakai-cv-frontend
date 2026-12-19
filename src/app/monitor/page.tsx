@@ -2,13 +2,32 @@
 
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CameraView } from "@/components/camera-view";
-import { COLOURS, DetectionOverlay } from "@/components/detection-overlay";
+import { COLOURS, DetectionOverlay, type TrackDrawing } from "@/components/detection-overlay";
 import { Button, ErrorNote, Field, PageTitle, inputStyle } from "@/components/ui";
-import { useMonitorStatus } from "@/lib/api";
-import { CATEGORIES, countLabels, type Category, type Observation } from "@/lib/scene";
+import {
+  refreshMonitorHistory,
+  useDaySummary,
+  useMonitorSession,
+  useMonitorStatus,
+  type MonitorStatus,
+} from "@/lib/api";
+import type { Doorway } from "@/lib/human";
+import {
+  CATEGORIES,
+  countLabels,
+  type Category,
+  type Observation,
+  type PartCosts,
+} from "@/lib/scene";
 import { useCamera, type CameraState } from "@/lib/use-camera";
 import { useMonitor, type Connection } from "@/lib/use-monitor";
 import { useWakeLock } from "@/lib/use-wake-lock";
+import { DailyActivity } from "./daily";
+import { DoorwayControls, DoorwayLayer } from "./doorway";
+import { History } from "./history";
+import { PeopleHere, type Watching } from "./people-here";
+import { RoomOverview } from "./room";
+import { Timeline } from "./timeline";
 
 const FILE = "file"; // the choice of a video file instead of a camera
 const NAMES: Record<Category, string> = { people: "People", objects: "Objects", pets: "Pets" };
@@ -19,6 +38,13 @@ const CONNECTIONS: Record<Connection, string> = {
   reconnecting: "Reconnecting",
   ended: "Disconnected",
 };
+const TRACK_PARTS: [keyof TrackDrawing, string][] = [
+  ["labels", "Track labels"],
+  ["names", "Names"],
+  ["posture", "Posture"],
+  ["skeletons", "Skeletons"],
+];
+const MODEL_STATES = { loaded: "", unavailable: "Not available", not_loaded: "Not loaded yet" };
 const CAMERA_STATES: Record<CameraState, string> = {
   off: "Off",
   starting: "Starting",
@@ -31,7 +57,7 @@ const CAMERA_STATES: Record<CameraState, string> = {
 export default function Monitor() {
   return (
     <>
-      <PageTitle hint="Finds people, household objects and pets in view. It needs no training or enrolled faces. Frames are analysed in memory on the computer running the demo, and never saved.">
+      <PageTitle hint="Finds people, household objects and pets in view, follows each person and tells whether they sit, stand, walk or lie down. Enrolled faces, or you, put names to people; nothing needs training. Frames are analysed in memory on the computer running the demo, and never saved. What happened is kept as history you can correct or delete.">
         Monitor
       </PageTitle>
       <Watcher />
@@ -52,6 +78,16 @@ function Watcher() {
     objects: true,
     pets: true,
   });
+  const [drawing, setDrawing] = useState<TrackDrawing>({
+    labels: true,
+    names: true,
+    posture: true,
+    skeletons: false,
+  });
+  const [doorway, setDoorway] = useState<{ drawing: boolean; draft: Doorway | null }>({
+    drawing: false,
+    draft: null,
+  });
   const video = useRef<HTMLVideoElement>(null);
 
   const fromFile = choice === FILE;
@@ -69,13 +105,24 @@ function Watcher() {
     available,
     cameraId: fromFile ? "video" : "browser",
     source: fromFile ? "video" : "camera",
+    // Skeletons make each answer larger, so they are only asked for while drawn.
+    skeleton: boxes && shown.people && drawing.skeletons,
   });
   const { data: status, mutate: refreshStatus } = useMonitorStatus();
+  const { data: today } = useDaySummary("today", running);
+  const { data: session } = useMonitorSession(monitor.session?.id ?? null, running);
   const loaded = monitor.observation !== null;
   useEffect(() => {
     if (loaded) void refreshStatus();
   }, [loaded, refreshStatus]);
   useWakeLock(running && !paused);
+  // A session starts or ends (stopping, reconnecting, a video started again): give the backend a
+  // moment to note it, then look again.
+  const sessionId = monitor.session?.id ?? null;
+  useEffect(() => {
+    const timer = setTimeout(() => void refreshMonitorHistory(), 1000);
+    return () => clearTimeout(timer);
+  }, [running, sessionId]);
 
   // Forget the video file when another is chosen or the page is left.
   useEffect(
@@ -105,7 +152,19 @@ function Watcher() {
     setPaused(false);
   }
 
-  const seen = running && !paused ? monitor.observation : null;
+  // Only what is being seen now: nothing from before a pause, a lost camera or connection.
+  const current =
+    running && !paused && monitor.cameraStatus === "active" && monitor.connection === "live";
+  const seen = current ? monitor.observation : null;
+  const watching: Watching = !running
+    ? "off"
+    : paused
+      ? "paused"
+      : monitor.cameraStatus === "disconnected" || cameraLost
+        ? "unavailable"
+        : seen
+          ? "live"
+          : "waiting";
   const mirrored = !fromFile && camera.facing === "user";
 
   return (
@@ -157,6 +216,7 @@ function Watcher() {
           paused={paused}
           connection={monitor.connection}
           camera={fromFile ? (file ? "on" : "off") : camera.state}
+          finished={fromFile && finished}
         />
 
         <div className="mt-3">
@@ -168,6 +228,7 @@ function Watcher() {
                   shown={shown}
                   confidence={confidence}
                   mirrored={false}
+                  tracks={drawing}
                 />
               )}
             </FileView>
@@ -177,17 +238,26 @@ function Watcher() {
               video={video}
               idle="Press Start to turn the camera on. Nothing is analysed until you do."
             >
-              {() =>
-                seen &&
-                boxes && (
-                  <DetectionOverlay
-                    observation={seen}
-                    shown={shown}
-                    confidence={confidence}
+              {() => (
+                <>
+                  {seen && boxes && (
+                    <DetectionOverlay
+                      observation={seen}
+                      shown={shown}
+                      confidence={confidence}
+                      mirrored={mirrored}
+                      tracks={drawing}
+                    />
+                  )}
+                  <DoorwayLayer
+                    cameraId="browser"
                     mirrored={mirrored}
+                    drawing={doorway.drawing}
+                    draft={doorway.draft}
+                    onDraw={(draft) => setDoorway({ drawing: true, draft })}
                   />
-                )
-              }
+                </>
+              )}
             </CameraView>
           )}
         </div>
@@ -218,12 +288,51 @@ function Watcher() {
             </Toggle>
           ))}
         </fieldset>
+        <fieldset className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+          <legend className="sr-only">What to draw for each person followed</legend>
+          {TRACK_PARTS.map(([part, name]) => (
+            <Toggle
+              key={part}
+              checked={drawing[part]}
+              disabled={
+                !boxes ||
+                !shown.people ||
+                ((part === "names" || part === "posture") && !drawing.labels)
+              }
+              onChange={(on) => setDrawing((now) => ({ ...now, [part]: on }))}
+            >
+              {name}
+            </Toggle>
+          ))}
+        </fieldset>
+        {!fromFile && (
+          <DoorwayControls
+            cameraId="browser"
+            canDraw={camera.stream !== null}
+            drawing={doorway.drawing}
+            draft={doorway.draft}
+            onDrawing={(on) => {
+              setDoorway({ drawing: on, draft: null });
+              // The picture is drawn on, so bring it into view.
+              if (on) video.current?.scrollIntoView({ block: "nearest" });
+            }}
+          />
+        )}
+
+        <PeopleHere
+          watching={watching}
+          observation={seen}
+          today={today}
+          segments={session?.segments}
+        />
       </div>
 
       <aside className="space-y-8">
+        <RoomOverview watching={watching} observation={seen} />
         <InView observation={seen} />
         <Health
           observation={seen}
+          costs={monitor.costs}
           roundTrip={running ? monitor.roundTrip : null}
           camera={
             fromFile
@@ -236,8 +345,14 @@ function Watcher() {
           }
           connection={monitor.connection}
           detector={status?.detector ?? null}
+          human={status?.human ?? null}
         />
+        <Timeline session={monitor.session} live={monitor.events} watching={running} />
       </aside>
+      <div className="min-w-0 lg:col-span-2">
+        <DailyActivity watching={running} />
+        <History />
+      </div>
     </div>
   );
 }
@@ -288,15 +403,18 @@ function StatusLine({
   paused,
   connection,
   camera,
+  finished,
 }: {
   running: boolean;
   paused: boolean;
   connection: Connection;
   camera: CameraState;
+  finished: boolean; // the video has played to its end
 }) {
   let text = "Not monitoring. The camera is off.";
   let live = false;
   if (running && paused) text = "Paused. Nothing is being analysed.";
+  else if (running && finished) text = "Video finished. What is shown is its last frame.";
   else if (running && camera === "disconnected")
     text = "The camera was disconnected. Waiting for it…";
   else if (running && (camera === "blocked" || camera === "unavailable"))
@@ -400,23 +518,38 @@ function InView({ observation }: { observation: Observation | null }) {
 
 function Health({
   observation,
+  costs,
   roundTrip,
   camera,
   connection,
   detector,
+  human,
 }: {
   observation: Observation | null;
+  costs: PartCosts;
   roundTrip: number | null;
   camera: string;
   connection: Connection;
   detector: { model: string; input_size: number } | null;
+  human: MonitorStatus["human"] | null;
 }) {
-  const fps = observation?.metrics.processing_fps;
+  const metrics = observation?.metrics;
+  const fps = metrics?.processing_fps;
+  const time = (ms: number | null | undefined) =>
+    ms == null ? "–" : `${Math.round(ms)} ms a frame`;
+  // Pose and faces skip most frames, so these are averages over the last few answers.
+  const cost = (name: keyof PartCosts) => (observation ? costs[name] : null);
+  // A model that isn't there says so, rather than taking no time at all.
+  const model = (state: keyof typeof MODEL_STATES | undefined, ms: number | null) =>
+    (state && MODEL_STATES[state]) || time(ms);
   const rows: [string, string][] = [
     ["Camera", camera],
     ["Backend", CONNECTIONS[connection]],
     ["Analysed", fps ? `${fps.toFixed(1)} frames a second` : "–"],
-    ["Detection", observation ? `${Math.round(observation.metrics.inference_ms)} ms a frame` : "–"],
+    ["Detection", time(metrics?.inference_ms)],
+    ["Tracking", time(cost("tracking_ms"))],
+    ["Body pose", model(human?.pose, cost("pose_ms"))],
+    ["Faces", model(human?.faces, cost("face_ms"))],
     ["Round trip", roundTrip !== null ? `${Math.round(roundTrip)} ms` : "–"],
     [
       "Detector",
@@ -440,8 +573,8 @@ function Health({
         ))}
       </dl>
       <p className="mt-3 text-xs text-muted">
-        Round trip is from taking a frame to seeing its answer. Boxes are not kept from one frame
-        to the next, so nobody is followed or identified.
+        Round trip is from taking a frame to seeing its answer. People are followed with numbers
+        that last for this session only. Names come from enrolled faces, or from you.
       </p>
     </section>
   );

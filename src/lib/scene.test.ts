@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CLOSED, Recent, countLabels, placeBox, retryDelay, type Detection } from "./scene.ts";
+import {
+  CLOSED,
+  Recent,
+  countLabels,
+  placeBox,
+  readObservation,
+  retryDelay,
+  type Detection,
+} from "./scene.ts";
 
 const box = (label: string, bbox: Detection["bbox"]): Detection => ({
   class_id: 0,
@@ -48,10 +56,13 @@ test("recent values give a steady middle", () => {
   assert.equal(recent.median(), null);
   for (const value of [100, 10, 30, 20]) recent.add(value); // 100 has dropped out
   assert.equal(recent.median(), 20);
+  assert.equal(recent.mean(), 20);
   recent.add(40);
   assert.equal(recent.median(), 30);
+  assert.equal(recent.mean(), 30);
   recent.clear();
   assert.equal(recent.median(), null);
+  assert.equal(recent.mean(), null);
 });
 
 test("reconnecting waits longer each time, up to a limit", () => {
@@ -65,4 +76,25 @@ test("only a detector that failed to load is worth reconnecting for", () => {
       .map(([code]) => code),
     ["1011"],
   );
+});
+
+test("a backend that doesn't follow people still gives a whole observation", () => {
+  const older = {
+    type: "observation",
+    camera_id: "browser",
+    frame_id: 1,
+    timestamp_ms: 0,
+    source: "camera",
+    frame_width: 640,
+    frame_height: 480,
+    people: [],
+    objects: [],
+    pets: [],
+    metrics: { inference_ms: 50, processing_fps: null },
+  } as const;
+  const read = readObservation({ ...older, people: [], objects: [], pets: [] });
+  assert.equal(read.session_id, null);
+  assert.equal(read.room, null);
+  assert.deepEqual(read.tracks, []);
+  assert.deepEqual(read.events, []);
 });

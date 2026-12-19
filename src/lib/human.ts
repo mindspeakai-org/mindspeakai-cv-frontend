@@ -1,0 +1,365 @@
+/**
+ * Words, colours and places for people followed on the Monitor page. Kept free of React so its
+ * logic can be tested with plain Node: `pnpm test`.
+ */
+import {
+  placeBox,
+  type Detection,
+  type IdentityStatus,
+  type MonitorEvent,
+  type Occupancy,
+  type Posture,
+  type TrackedPerson,
+} from "./scene.ts";
+import { BODY } from "./skeleton.ts";
+
+/**
+ * Bright enough to see on any picture, with dark text on top, and told apart with common colour
+ * blindness. Labels also carry the track number, so colour is never the only clue.
+ */
+export const TRACK_COLOURS = [
+  "#56b4e9", // sky blue
+  "#e69f00", // orange
+  "#f0e442", // yellow
+  "#cc79a7", // pink
+  "#4fd1a5", // green
+  "#ff8a65", // coral
+  "#9db4ff", // periwinkle
+  "#b5e550", // lime
+];
+
+/** The same colour for a track in every frame. Numbers are never reused, so neighbours differ. */
+export function trackColour(trackId: number): string {
+  const n = TRACK_COLOURS.length;
+  return TRACK_COLOURS[((Math.trunc(trackId) % n) + n) % n];
+}
+
+/** "18s", "12m 34s", "1h 14m": as precise as is useful at that length. */
+export function formatDuration(seconds: number | null | undefined): string {
+  const total = Number.isFinite(seconds) && seconds! > 0 ? Math.floor(seconds!) : 0;
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  if (hours > 0) return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+  if (minutes > 0) return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+  return `${rest}s`;
+}
+
+export const POSTURES: Posture[] = ["sitting", "standing", "walking", "lying", "unknown"];
+export const POSTURE_NAMES: Record<Posture, string> = {
+  sitting: "Sitting",
+  standing: "Standing",
+  walking: "Walking",
+  lying: "Lying down",
+  unknown: "Posture unclear",
+};
+
+/** "Sitting for 12m 34s". A posture that isn't clear has no length worth giving. */
+export function postureFor(posture: TrackedPerson["posture"]): string {
+  if (posture.state === "unknown") return POSTURE_NAMES.unknown;
+  return `${POSTURE_NAMES[posture.state]} for ${formatDuration(posture.seconds)}`;
+}
+
+/** Postures in a fixed order, leaving out those with no time. */
+export function postureTimes(seconds: Partial<Record<Posture, number>>): [Posture, number][] {
+  return POSTURES.flatMap((posture) => {
+    const time = seconds[posture] ?? 0;
+    return time > 0 ? [[posture, time] as [Posture, number]] : [];
+  });
+}
+
+/** "Sitting 12m · Standing 18s", or "None" when there was no time at all. */
+export function describePostureTimes(seconds: Partial<Record<Posture, number>>): string {
+  const times = postureTimes(seconds);
+  if (times.length === 0) return "None";
+  return times
+    .map(([posture, time]) => `${POSTURE_NAMES[posture]} ${formatDuration(time)}`)
+    .join(" · ");
+}
+
+/** A name when known, otherwise the temporary number. */
+export function personName(name: string | null, trackId: number | null): string {
+  if (name) return name;
+  return trackId === null ? "Someone" : `Person #${trackId}`;
+}
+
+/** Household members the backend is sure of: by face several times over, or by the owner. */
+export function isKnown(identity: TrackedPerson["identity"]): boolean {
+  return identity.person_id !== null && ["recognised", "assigned"].includes(identity.status);
+}
+
+export const IDENTITY_WORDS: Record<IdentityStatus, string> = {
+  unidentified: "Not enough evidence yet",
+  recognised: "Recognised by face",
+  assigned: "Assigned by you",
+  cleared: "Nobody in particular, as you said",
+  unknown: "Visitor, not enrolled",
+  ambiguous: "Unclear: could be two people, or someone already here",
+  suspended: "Identity on hold while people overlap",
+};
+
+export function identityWords(track: Pick<TrackedPerson, "crowded" | "identity">): string {
+  return IDENTITY_WORDS[track.crowded ? "suspended" : track.identity.status];
+}
+
+/** The label on a box over the picture, from the parts chosen. Empty means no label. */
+export function trackLabel(
+  track: TrackedPerson,
+  show: { number: boolean; name: boolean; posture: boolean; confidence: boolean },
+): string {
+  const parts: string[] = [];
+  if (show.number) parts.push(`#${track.track_id}`);
+  if (show.name && track.identity.name) parts.push(track.identity.name);
+  if (show.posture && track.posture.state !== "unknown")
+    parts.push(`${POSTURE_NAMES[track.posture.state]} ${formatDuration(track.posture.seconds)}`);
+  if (show.confidence && track.confidence !== null)
+    parts.push(`${Math.round(track.confidence * 100)}%`);
+  if (parts.length > 0 && !track.observed) parts.push("out of sight");
+  return parts.join(" · ");
+}
+
+/** Who is here: household members by name, then how many visitors and others. */
+export function whoIsHere(tracks: TrackedPerson[]): {
+  household: string[];
+  visitors: number;
+  unidentified: number;
+} {
+  const household: string[] = [];
+  let visitors = 0;
+  let unidentified = 0;
+  for (const track of tracks) {
+    if (isKnown(track.identity) && !track.crowded)
+      household.push(track.identity.name ?? `Person #${track.track_id}`);
+    else if (track.identity.status === "unknown") visitors += 1;
+    else unidentified += 1;
+  }
+  return { household, visitors, unidentified };
+}
+
+/** How much two boxes overlap, from 0 (not at all) to 1 (the same box). */
+export function overlap(a: Detection["bbox"], b: Detection["bbox"]): number {
+  const width = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+  const height = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+  if (width <= 0 || height <= 0) return 0;
+  const shared = width * height;
+  const area = (box: Detection["bbox"]) => (box[2] - box[0]) * (box[3] - box[1]);
+  return shared / (area(a) + area(b) - shared);
+}
+
+/** People found in a frame who aren't followed yet: no box of someone seen there matches them. */
+export function untracked(people: Detection[], tracks: TrackedPerson[]): Detection[] {
+  const seen = tracks.filter((track) => track.observed);
+  return people.filter((person) => !seen.some((track) => overlap(person.bbox, track.bbox) >= 0.5));
+}
+
+/** A point over the picture, in percent of its width and height. */
+export type Spot = { x: number; y: number };
+
+/**
+ * Where a skeleton goes over the picture, lined up with the boxes: the same placing, mirrored
+ * the same way. Points the backend can hardly see are left out, with their bones.
+ */
+export function placeSkeleton(
+  points: [number, number, number][],
+  frameWidth: number,
+  frameHeight: number,
+  mirrored: boolean,
+  least = 0.5,
+): { bones: [Spot, Spot][]; joints: Spot[] } {
+  const spots = points.map(([x, y, visibility]): Spot | null => {
+    if (visibility < least) return null;
+    const place = placeBox([x, y, x, y], frameWidth, frameHeight, mirrored);
+    return { x: place.left, y: place.top };
+  });
+  const bones: [Spot, Spot][] = [];
+  for (const [a, b] of BODY) {
+    const [from, to] = [spots[a], spots[b]];
+    if (from && to) bones.push([from, to]);
+  }
+  const joints = [...new Set(BODY.flat())]
+    .map((index) => spots[index])
+    .filter((spot): spot is Spot => Boolean(spot));
+  return { bones, joints };
+}
+
+const DOING: Record<Posture, string> = {
+  sitting: "started sitting",
+  standing: "started standing",
+  walking: "started walking",
+  lying: "lay down",
+  unknown: "is in a posture that isn't clear",
+};
+
+const COVERAGE_ENDED: Record<string, string> = {
+  paused: "Monitoring paused",
+  disconnected: "Camera disconnected",
+  no_frames: "Pictures stopped arriving",
+  stopped: "Monitoring stopped",
+};
+
+const LEFT: Record<string, (who: string) => string> = {
+  left_view: (who) => `${who} left the view`,
+  coverage: (who) => `Lost sight of ${who} while not watching`,
+  stopped: (who) => `Stopped following ${who}`,
+};
+
+/** Why someone's identity was put on hold: something made it unclear who is who. */
+const HOLD_REASONS: Record<string, string> = {
+  crowded: "people overlapping",
+  separated: "people overlapping",
+  appeared_beside: "someone appeared beside them",
+  was_hidden: "they were out of sight beside someone",
+  beside_hidden: "someone beside them went out of sight",
+  moved_during_gap: "they moved while nothing was watched",
+  identity_conflict: "their face now looks like someone else's",
+  identity_overlap: "their face matched someone seen elsewhere at the time",
+};
+
+/** One line for the timeline, in plain words. */
+export function describeEvent(event: MonitorEvent): string {
+  const who = personName(event.name, event.track_id);
+  const track = event.track_id === null ? "Someone" : `Track #${event.track_id}`;
+  const named = event.name ?? "someone";
+  switch (event.kind) {
+    case "monitoring_started":
+      return "Monitoring started";
+    case "monitoring_stopped":
+      return "Monitoring stopped";
+    case "coverage_started":
+      return "Monitoring resumed";
+    case "coverage_ended":
+      return COVERAGE_ENDED[event.detail.reason ?? ""] ?? "Monitoring interrupted";
+    case "person_observed":
+      return `${who} came into view`;
+    case "person_left":
+      return (LEFT[event.detail.reason ?? ""] ?? LEFT.left_view)(who);
+    case "person_entered":
+      return `${who} came in through the doorway`;
+    case "person_exited":
+      return `${who} went out through the doorway`;
+    case "room_occupied":
+      return "Room became occupied";
+    case "room_empty":
+      return "Room became empty";
+    case "posture_changed":
+      return `${who} ${DOING[event.detail.to ?? "unknown"]}`;
+    case "identity_recognised":
+      return `${who} recognised`;
+    case "identity_assigned":
+      return `${track} assigned to ${named}`;
+    case "identity_corrected":
+      return event.previous_name
+        ? `${track} changed from ${event.previous_name} to ${named}`
+        : `${track} corrected to ${named}`;
+    case "identity_cleared":
+      return event.previous_name
+        ? `${track} is no longer ${event.previous_name}`
+        : `${track} marked as nobody in particular`;
+    case "identity_suspended":
+      return `Identity of ${event.previous_name ?? track} on hold: ${HOLD_REASONS[event.detail.reason ?? ""] ?? "not sure who is who"}`;
+    default:
+      return "Something happened";
+  }
+}
+
+/** Doorway events are a first try, and say so. */
+export function isExperimental(event: MonitorEvent): boolean {
+  return (
+    Boolean(event.detail.experimental) || ["person_entered", "person_exited"].includes(event.kind)
+  );
+}
+
+/**
+ * When something happened: the time of day from a camera, in the browser's zone unless told
+ * otherwise, or the place in a video, which has no time of day.
+ */
+export function formatEventTime(at: number, source: "camera" | "video", timeZone?: string): string {
+  if (source === "video") {
+    const total = Math.max(0, Math.floor(at / 1000));
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const hours = Math.floor(total / 3600);
+    const clock = `${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+    return hours ? `${hours}:${clock}` : clock;
+  }
+  return new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  }).format(at);
+}
+
+const SAME_MOMENT = 2000; // ms
+
+/**
+ * One session's events, newest first, each once however many times it arrived. Starting or
+ * stopping monitoring also starts or ends watching; that is said once, not twice.
+ */
+export function timeline(sessionId: string, ...lists: MonitorEvent[][]): MonitorEvent[] {
+  const byId = new Map<string, MonitorEvent>();
+  for (const list of lists)
+    for (const event of list)
+      if (event.session_id === sessionId && !byId.has(event.id)) byId.set(event.id, event);
+  const all = [...byId.values()];
+  const near = (kind: MonitorEvent["kind"], at: number) =>
+    all.some((other) => other.kind === kind && Math.abs(other.at - at) <= SAME_MOMENT);
+  return all
+    .map((event, order) => ({ event, order }))
+    .filter(
+      ({ event }) =>
+        !(event.kind === "coverage_started" && near("monitoring_started", event.at)) &&
+        !(event.kind === "coverage_ended" && near("monitoring_stopped", event.at)),
+    )
+    .sort((a, b) => b.event.at - a.event.at || b.order - a.order)
+    .map(({ event }) => event);
+}
+
+export const OCCUPANCY: Record<Occupancy, { title: string; detail: string }> = {
+  occupied: { title: "Occupied", detail: "Someone is here." },
+  empty: { title: "Empty", detail: "Nobody is here." },
+  uncertain: {
+    title: "Not sure",
+    detail: "Watching has just begun: checking whether anyone is here.",
+  },
+  unavailable: {
+    title: "Can't tell",
+    detail: "The camera isn't available, so nobody can be seen.",
+  },
+  paused: { title: "Paused", detail: "Monitoring is paused, so the room isn't being watched." },
+};
+
+/** A day as YYYY-MM-DD where the browser is, or in the zone given. */
+export function localDate(when: Date | number, timeZone?: string): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone,
+  }).formatToParts(when);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+/** Each value as a percentage of the whole, for bars drawn side by side. */
+export function shares(values: number[], whole = values.reduce((sum, v) => sum + v, 0)): number[] {
+  if (whole <= 0) return values.map(() => 0);
+  return values.map((value) => (100 * Math.max(0, value)) / whole);
+}
+
+/** A doorway box: x_min, y_min, x_max, y_max as fractions of the frame, from 0 to 1. */
+export type Doorway = [number, number, number, number];
+
+/**
+ * The doorway someone drew between two points on the picture, given as fractions of its width
+ * and height. On a mirrored preview the frame's left is on screen's right. Null if too small.
+ */
+export function drawnDoorway(from: Spot, to: Spot, mirrored: boolean): Doorway | null {
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  const round = (value: number) => Math.round(value * 1000) / 1000;
+  let [left, right] = [clamp(from.x), clamp(to.x)].sort((a, b) => a - b);
+  const [top, bottom] = [clamp(from.y), clamp(to.y)].sort((a, b) => a - b);
+  if (mirrored) [left, right] = [1 - right, 1 - left];
+  if (right - left < 0.02 || bottom - top < 0.02) return null;
+  return [round(left), round(top), round(right), round(bottom)];
+}

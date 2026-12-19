@@ -1,4 +1,13 @@
 import useSWR, { mutate } from "swr";
+import { localDate, type Doorway } from "./human";
+import type {
+  IdentityStatus,
+  MonitorEvent,
+  Occupancy,
+  Posture,
+  RoomState,
+  TrackedPerson,
+} from "./scene";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
@@ -111,6 +120,16 @@ const ON_PHONE = API.startsWith("/");
 
 export class SignedOut extends Error {}
 
+/** The backend said no; `status` says how. */
+export class RequestFailed extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let reply: Response;
   try {
@@ -128,7 +147,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!reply.ok) {
     const body = await reply.json().catch(() => null);
     const detail = typeof body?.detail === "string" ? body.detail : null;
-    throw new Error(detail ?? `Request failed (${reply.status})`);
+    throw new RequestFailed(detail ?? `Request failed (${reply.status})`, reply.status);
   }
   return reply.status === 204 ? (undefined as T) : reply.json();
 }
@@ -157,15 +176,17 @@ export async function createLink(person_id: number | null): Promise<string> {
   return `${window.location.origin}/join#${token}`;
 }
 
-/** Send a change, then refresh everything on screen. */
+/** Send a change, then refresh everything on screen: if it was refused, things may have moved. */
 async function change<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const result = await request<T>(path, {
-    method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  await mutate(() => true);
-  return result;
+  try {
+    return await request<T>(path, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } finally {
+    await mutate(() => true);
+  }
 }
 
 export const addPerson = (name: string) =>
@@ -220,8 +241,81 @@ export type MonitorStatus = {
     last_frame_at: number | null;
     inference_ms: number | null;
     processing_fps: number | null;
+    session_id?: string | null;
+    room?: RoomState | null;
+    tracks?: TrackedPerson[];
   } | null;
+  // Body pose and face models; missing from a backend that doesn't follow people.
+  human?: { pose: ModelState; faces: ModelState };
 };
+type ModelState = "loaded" | "unavailable" | "not_loaded";
+
+/** A stretch of monitoring. Times are ms: epoch from a camera, the place in a video. */
+export type MonitorSession = {
+  id: string;
+  camera_id: string;
+  source: "camera" | "video";
+  started_at: number;
+  ended_at: number | null;
+  last_seen_at: number;
+  live: boolean;
+};
+
+/** The part of a track that one identity belongs to. */
+export type Segment = {
+  id: string;
+  track_id: number;
+  started_at: number;
+  ended_at: number | null;
+  reliable: boolean; // false: it may have joined two people together
+  person_id: number | null;
+  name: string | null;
+  source: "face" | "manual" | null;
+  status: IdentityStatus;
+  ended_by: string | null;
+  seconds: Partial<Record<Posture, number>>;
+};
+
+export type SessionDetail = {
+  session: MonitorSession;
+  segments: Segment[];
+  events: MonitorEvent[]; // oldest first, at most the last 500
+  room: { state: Occupancy; started_at: number; ended_at: number | null }[];
+};
+
+/** Time in seconds over one day where the browser is. Recorded videos never count. */
+export type DaySummary = {
+  date: string;
+  timezone: string;
+  people: {
+    person_id: number | null; // null: everyone nobody has identified
+    name: string | null;
+    seconds: Partial<Record<Posture, number>>;
+    observed_seconds: number;
+  }[];
+  room: {
+    occupied_seconds: number;
+    empty_seconds: number;
+    uncertain_seconds: number;
+    paused_seconds: number;
+    unavailable_seconds: number;
+    covered_seconds: number;
+    gaps: number;
+  };
+};
+
+export const assignSegment = (segmentId: string, personId: number | null) =>
+  change<Segment>("PUT", `/monitor/segments/${encodeURIComponent(segmentId)}/person`, {
+    person_id: personId,
+  });
+export const deleteMonitorHistory = () =>
+  change<{ deleted_sessions: number }>("DELETE", "/monitor/history");
+export const deleteMonitorSession = (id: string) =>
+  change("DELETE", `/monitor/sessions/${encodeURIComponent(id)}`);
+export const saveDoorway = (cameraId: string, box: Doorway) =>
+  change("PUT", "/monitor/doorway", { camera_id: cameraId, box });
+export const clearDoorway = (cameraId: string) =>
+  change("DELETE", `/monitor/doorway?camera_id=${encodeURIComponent(cameraId)}`);
 
 const load = <T>(path: string) => request<T>(path);
 
@@ -230,6 +324,42 @@ export const usePeople = () => useSWR<Person[]>("/people", load);
 export const useActivities = () => useSWR<Activity[]>("/activities", load);
 export const useSummary = () => useSWR<Summary[]>("/summary", load);
 export const useMonitorStatus = () => useSWR<MonitorStatus>("/monitor", load);
+export const useMonitorSessions = (source: MonitorSession["source"]) =>
+  useSWR<MonitorSession[]>(`/monitor/sessions?source=${source}&limit=50`, load);
+/** Keeps checking while the session is being watched. */
+export const useMonitorSession = (id: string | null, watching = false) =>
+  useSWR<SessionDetail>(id && `/monitor/sessions/${encodeURIComponent(id)}`, load, {
+    refreshInterval: watching ? 5000 : 0,
+  });
+/** A session starting or ending changes the history and the day's totals. */
+export const refreshMonitorHistory = () =>
+  mutate((key) => {
+    const path = Array.isArray(key) ? key[0] : key;
+    return (
+      typeof path === "string" &&
+      (path.startsWith("/monitor/sessions") || path.startsWith("/monitor/summary"))
+    );
+  });
+export const useDoorway = (cameraId: string | null) =>
+  useSWR<{ camera_id: string; box: Doorway | null }>(
+    cameraId && `/monitor/doorway?camera_id=${encodeURIComponent(cameraId)}`,
+    load,
+  );
+
+/**
+ * Time spent over a day, "today" being wherever the browser is when asked, so a page left open
+ * past midnight moves on to the new day. Keeps checking while monitoring.
+ */
+export const useDaySummary = (day: string | "today", watching = false) =>
+  useSWR<DaySummary>(
+    ["/monitor/summary", day],
+    ([path, wanted]: [string, string]) => {
+      const date = wanted === "today" ? localDate(new Date()) : wanted;
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return request<DaySummary>(`${path}?date=${date}&tz=${encodeURIComponent(zone)}`);
+    },
+    { refreshInterval: watching ? 15_000 : 0 },
+  );
 export const useLandmarks = (id: number) =>
   useSWR<Landmarks>(`/clips/${id}/landmarks`, load, { revalidateOnFocus: false });
 
