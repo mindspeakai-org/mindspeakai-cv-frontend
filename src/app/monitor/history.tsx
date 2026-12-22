@@ -8,8 +8,10 @@ import {
   useMonitorSession,
   useMonitorSessions,
   type MonitorSession,
+  type PastAction,
   type Segment,
 } from "@/lib/api";
+import { doingTitle, thingName } from "@/lib/actions";
 import {
   IDENTITY_WORDS,
   describePostureTimes,
@@ -40,8 +42,8 @@ export function History() {
     <section className="mt-10">
       <h2 className="font-semibold">History</h2>
       <p className="mt-1 max-w-prose text-sm text-muted">
-        Times, postures and names are kept so you can look back and correct them. Pictures never
-        are.
+        Times, postures, names and what people did with things are kept so you can look back and
+        correct who it was. Pictures never are.
       </p>
       <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Sessions from">
         {SOURCES.map(([value, name]) => (
@@ -158,7 +160,12 @@ function SessionDetail({ session, onDeleted }: { session: MonitorSession; onDele
         {segments.length > 0 && (
           <ul className="mt-2 grid items-start gap-2 sm:grid-cols-2">
             {segments.map((segment) => (
-              <SegmentCard key={segment.id} segment={segment} source={session.source} />
+              <SegmentCard
+                key={segment.id}
+                segment={segment}
+                actions={(data?.actions ?? []).filter((done) => done.segment_id === segment.id)}
+                source={session.source}
+              />
             ))}
           </ul>
         )}
@@ -189,7 +196,15 @@ function SessionDetail({ session, onDeleted }: { session: MonitorSession; onDele
   );
 }
 
-function SegmentCard({ segment, source }: { segment: Segment; source: MonitorSession["source"] }) {
+function SegmentCard({
+  segment,
+  actions,
+  source,
+}: {
+  segment: Segment;
+  actions: PastAction[];
+  source: MonitorSession["source"];
+}) {
   const who = personName(segment.name, segment.track_id);
   const until = segment.ended_at === null ? "now" : formatEventTime(segment.ended_at, source);
   return (
@@ -207,6 +222,25 @@ function SegmentCard({ segment, source }: { segment: Segment; source: MonitorSes
       </p>
       <p className="text-muted">{IDENTITY_WORDS[segment.status]}</p>
       <p>{describePostureTimes(segment.seconds ?? {})}</p>
+      {actions.length > 0 && (
+        <details className="mt-1">
+          <summary className="cursor-pointer text-muted">What they did ({actions.length})</summary>
+          <ul className="mt-1 space-y-1" data-testid="past-actions">
+            {actions.map((done) => (
+              <li key={done.id} className="flex gap-2">
+                <span className="shrink-0 tabular-nums text-muted">
+                  {formatEventTime(done.started_at, source)}
+                </span>
+                <span>
+                  {doingTitle(done, "past")}, for{" "}
+                  {formatDuration(Math.max(1, (done.ended_at - done.started_at) / 1000))}
+                  {done.object && <span className="text-muted"> · {thingName(done.object)}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {!segment.reliable && <p className="text-warn">It may have mixed up two people here.</p>}
       <AssignIdentity segmentId={segment.id} personId={segment.person_id} who={who} />
     </li>

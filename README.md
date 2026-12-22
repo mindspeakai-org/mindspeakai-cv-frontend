@@ -44,7 +44,7 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | Clips | Replay with landmarks, choose which clips to use |
 | Train | Train on the used clips and see how well it does on held-out ones, for activities and personal styles |
 | Live | Recognise the person, the activity, whose style it is, and when someone is copying another person. Frames are not saved |
-| Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Follows each person, tells their posture, puts names to them by face or by you, shows who is present and who came and went, and keeps a history and daily totals you can correct or delete. Needs no training. Frames are not saved |
+| Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Follows each person, tells their posture and what they pick up, hold, appear to drink from and put down, with the reasons, puts names to them by face or by you, shows who is present and who came and went, and keeps a history and daily totals you can correct or delete. Needs no training. Frames are not saved |
 | Join | Where an invite link leads. Only used on the internet |
 | Pair | Where a phone enters its code. Only used with `./start.sh --phone` |
 
@@ -59,6 +59,7 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | `src/lib/recorder.ts` | Countdown sounds and recording a take |
 | `src/lib/use-live.ts` | Sends camera frames for live recognition |
 | `src/lib/use-monitor.ts`, `src/lib/scene.ts` | Sends frames for monitoring, and the shape of what comes back |
+| `src/lib/actions.ts` | Words for what people do with things, and for those things |
 | `src/lib/human.ts`, `src/app/monitor/` | Words, colours and places for people followed, and the Monitor page's panels |
 | `src/components/detection-overlay.tsx` | Draws detected boxes over the picture |
 

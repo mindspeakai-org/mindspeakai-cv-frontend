@@ -2,6 +2,7 @@
  * Words, colours and places for people followed on the Monitor page. Kept free of React so its
  * logic can be tested with plain Node: `pnpm test`.
  */
+import { describeDone } from "./actions.ts";
 import type { FaceSamples, PresentPerson } from "./api.ts";
 import {
   placeBox,
@@ -12,8 +13,9 @@ import {
   type Posture,
   type PostureReason,
   type TrackedPerson,
+  type TrackedThing,
 } from "./scene.ts";
-import { BODY } from "./skeleton.ts";
+import { BODY, HAND } from "./skeleton.ts";
 
 /**
  * Bright enough to see on any picture, with dark text on top, and told apart with common colour
@@ -255,7 +257,8 @@ export type Spot = { x: number; y: number };
 
 /**
  * Where a skeleton goes over the picture, lined up with the boxes: the same placing, mirrored
- * the same way. Points the backend can hardly see are left out, with their bones.
+ * the same way. Points the backend can hardly see are left out, with their bones. `joins` says
+ * which points a line goes between: a body's, unless told otherwise.
  */
 export function placeSkeleton(
   points: [number, number, number][],
@@ -263,6 +266,7 @@ export function placeSkeleton(
   frameHeight: number,
   mirrored: boolean,
   least = 0.5,
+  joins: number[][] = BODY,
 ): { bones: [Spot, Spot][]; joints: Spot[] } {
   const spots = points.map(([x, y, visibility]): Spot | null => {
     if (visibility < least) return null;
@@ -270,14 +274,30 @@ export function placeSkeleton(
     return { x: place.left, y: place.top };
   });
   const bones: [Spot, Spot][] = [];
-  for (const [a, b] of BODY) {
+  for (const [a, b] of joins) {
     const [from, to] = [spots[a], spots[b]];
     if (from && to) bones.push([from, to]);
   }
-  const joints = [...new Set(BODY.flat())]
+  const joints = [...new Set(joins.flat())]
     .map((index) => spots[index])
     .filter((spot): spot is Spot => Boolean(spot));
   return { bones, joints };
+}
+
+/** A hand's 21 points, placed like a skeleton. All of them were seen, or it isn't sent. */
+export function placeHand(
+  points: [number, number][],
+  frameWidth: number,
+  frameHeight: number,
+  mirrored: boolean,
+): { bones: [Spot, Spot][]; joints: Spot[] } {
+  const seen = points.map(([x, y]): [number, number, number] => [x, y, 1]);
+  return placeSkeleton(seen, frameWidth, frameHeight, mirrored, 0.5, HAND);
+}
+
+/** Things found in a frame that aren't followed, so are only named by their kind. */
+export function unfollowed(objects: Detection[], things: Pick<TrackedThing, "bbox">[]): Detection[] {
+  return objects.filter((found) => !things.some((t) => overlap(found.bbox, t.bbox) >= 0.5));
 }
 
 const DOING: Record<Posture, string> = {
@@ -288,6 +308,14 @@ const DOING: Record<Posture, string> = {
   lying: "lay down",
   unknown: "is in a posture that isn't clear",
 };
+
+/** "sat down" and "stood up" when that was seen; otherwise only the posture it began. */
+function changeWords(from: Posture | undefined, to: Posture = "unknown"): string {
+  if (to === "sitting" && (from === "standing" || from === "walking" || from === "bending"))
+    return "sat down";
+  if (to === "standing" && from === "sitting") return "stood up";
+  return DOING[to];
+}
 
 const COVERAGE_ENDED: Record<string, string> = {
   paused: "Monitoring paused",
@@ -343,7 +371,7 @@ export function describeEvent(event: MonitorEvent): string {
     case "room_empty":
       return "Room became empty";
     case "posture_changed":
-      return `${who} ${DOING[event.detail.to ?? "unknown"]}`;
+      return `${who} ${changeWords(event.detail.from, event.detail.to)}`;
     case "identity_recognised":
       return `${who} recognised`;
     case "identity_assigned":
@@ -359,7 +387,7 @@ export function describeEvent(event: MonitorEvent): string {
     case "identity_suspended":
       return `Identity of ${event.previous_name ?? track} on hold: ${HOLD_REASONS[event.detail.reason ?? ""] ?? "not sure who is who"}`;
     default:
-      return "Something happened";
+      return describeDone(event, who) ?? "Something happened";
   }
 }
 

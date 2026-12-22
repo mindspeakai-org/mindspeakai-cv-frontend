@@ -71,6 +71,93 @@ export type Identity = {
   likely?: { person_id: number; name: string | null; alike: number } | null;
 };
 
+/** Something someone is doing, beside their posture and not instead of it. */
+export type ActionKind =
+  | "reaching"
+  | "holding"
+  | "carrying"
+  | "drinking"
+  | "phone_at_ear"
+  | "using_phone"
+  | "reading"
+  | "using_laptop"
+  | "waving"
+  | "hand_at_face"
+  | "hand_to_mouth"
+  | "hand_moving_at_head";
+/** How much of what an action is recognised by was seen. Not a probability of being right. */
+export type Quality = "strong" | "fair" | "weak";
+/** Something looked for, in words: seen, seen not to be so, or (null) not possible to tell. */
+export type Sign = [text: string, seen: boolean | null];
+export type HandSide = "left" | "right" | "both";
+
+export type Action = {
+  id: string;
+  kind: ActionKind;
+  object: string | null; // a thing's id, such as "bottle_01"
+  category: string | null; // "bottle"
+  hand: HandSide | null;
+  since: number;
+  seconds: number;
+  quality: Quality;
+  signs: Sign[];
+};
+
+/** A hand whose fingers were just read: only near something, not in every frame. */
+export type TrackedHand = {
+  points: [number, number][]; // MediaPipe's 21, in pixels
+  grasp: "open" | "curled" | "closed" | null;
+  openness: number;
+  direction: number;
+  age: number;
+};
+
+export type ThingState =
+  "visible" | "stationary" | "moving" | "temporarily_lost" | "no_longer_visible";
+
+/** A thing followed from frame to frame. Its number lasts for this session only. */
+export type TrackedThing = {
+  id: string;
+  category: string;
+  number: number;
+  state: ThingState;
+  portable: boolean; // false: furniture
+  bbox: Detection["bbox"];
+  observed: boolean; // seen in this very frame, not remembered from an earlier one
+  predicted: boolean; // the box is where the hand holding it would have it
+  last_seen: number;
+  age: number; // seconds since it was last really seen
+  confidence: number; // of that detection
+  tracking: number; // 0 to 1, falling while it isn't seen: a guide, not a probability
+  held_by: number | null; // a track_id
+  hand: HandSide | null;
+};
+
+export type Relation =
+  | "near"
+  | "approaching"
+  | "reaching"
+  | "possible_contact"
+  | "moving_together"
+  | "holding"
+  | "carrying"
+  | "near_mouth"
+  | "near_ear"
+  | "releasing"
+  | "placing_down"
+  | "uncertain";
+
+/** What is between a person and a thing now. No entry means nothing is. */
+export type Relationship = {
+  track_id: number;
+  object: string;
+  relation: Relation;
+  hand: HandSide | null;
+  hand_at: [number, number] | null; // pixels
+  since: number | null;
+  distance: number | null; // from the hand to the thing's box, in shoulder widths or so
+};
+
 /** Times in ms are frame times, like timestamp_ms. Seconds are lengths of time. */
 export type TrackedPerson = {
   track_id: number; // for this camera and session only, never reused
@@ -96,6 +183,9 @@ export type TrackedPerson = {
   first_seen: number;
   // 33 MediaPipe points [x px, y px, visibility], only while skeletons are asked for.
   pose: { available: boolean; age?: number; points?: [number, number, number][] };
+  // The most telling first. Absent from a backend that doesn't recognise actions.
+  actions?: Action[];
+  hands?: { left?: TrackedHand; right?: TrackedHand };
 };
 
 export type RoomState = {
@@ -130,7 +220,26 @@ export type EventKind =
   | "identity_assigned"
   | "identity_corrected"
   | "identity_cleared"
-  | "identity_suspended";
+  | "identity_suspended"
+  | "object_observed"
+  | "object_moved"
+  | "object_gone"
+  | "reached"
+  | "picked_up"
+  | "holding"
+  | "carrying"
+  | "drinking_started"
+  | "drinking_finished"
+  | "placed_down"
+  | "released"
+  | "phone_at_ear"
+  | "using_phone"
+  | "reading"
+  | "using_laptop"
+  | "waving"
+  | "hand_at_face"
+  | "hand_to_mouth"
+  | "hand_moving_at_head";
 
 /** Something that happened. `at` is a frame time: epoch ms from a camera, the place in a video. */
 export type MonitorEvent = {
@@ -151,6 +260,15 @@ export type MonitorEvent = {
     experimental?: boolean; // doorway events
     segment?: string;
     later?: boolean; // a correction made afterwards: `at` is when it was made, by the clock
+    // What was done with a thing, or with a hand
+    object?: string;
+    category?: string;
+    hand?: HandSide;
+    began?: number;
+    seconds?: number;
+    quality?: Quality;
+    signs?: Sign[];
+    action?: string; // the id of the action it began or ended
   };
 };
 
@@ -172,14 +290,18 @@ export type Observation = {
     tracking_ms?: number;
     pose_ms?: number;
     face_ms?: number;
+    interaction_ms?: number;
     poses?: number;
     faces?: number;
+    hands?: number;
   };
   // Null or empty from a backend that only finds things, without following people.
   session_id: string | null;
   room: RoomState | null;
   tracks: TrackedPerson[];
   candidates: Candidate[];
+  object_tracks: TrackedThing[];
+  relationships: Relationship[];
   events: MonitorEvent[]; // new in this frame, though possibly dated earlier
 };
 
@@ -197,7 +319,8 @@ export type OptionsMessage = { type: "options"; skeleton: boolean };
 
 export type MonitorMessage = Observation | StatusMessage | OptionsMessage;
 
-type Following = "session_id" | "room" | "tracks" | "candidates" | "events";
+type Following =
+  "session_id" | "room" | "tracks" | "candidates" | "object_tracks" | "relationships" | "events";
 
 /** Fills in what a backend that doesn't follow people leaves out. */
 export function readObservation(
@@ -209,6 +332,8 @@ export function readObservation(
     room: message.room ?? null,
     tracks: message.tracks ?? [],
     candidates: message.candidates ?? [],
+    object_tracks: message.object_tracks ?? [],
+    relationships: message.relationships ?? [],
     events: message.events ?? [],
   };
 }
@@ -289,9 +414,15 @@ export type PartCosts = {
   tracking_ms: number | null;
   pose_ms: number | null;
   face_ms: number | null;
+  interaction_ms: number | null;
 };
 
-export const NO_COSTS: PartCosts = { tracking_ms: null, pose_ms: null, face_ms: null };
+export const NO_COSTS: PartCosts = {
+  tracking_ms: null,
+  pose_ms: null,
+  face_ms: null,
+  interaction_ms: null,
+};
 
 /** Waits between attempts to reconnect: 1, 2, 4 and 8 seconds, then every 10. */
 export function retryDelay(attempt: number): number {

@@ -115,6 +115,14 @@ test("timeline lines use a name when known, else the temporary number", () => {
       "Person #4 started walking",
     ],
     [
+      event("posture_changed", { name: "Sam", detail: { from: "walking", to: "sitting" } }),
+      "Sam sat down",
+    ],
+    [
+      event("posture_changed", { name: "Sam", detail: { from: "sitting", to: "standing" } }),
+      "Sam stood up",
+    ],
+    [
       event("person_left", { track_id: 4, detail: { reason: "left_view" } }),
       "Person #4 left the view",
     ],
