@@ -14,7 +14,7 @@ import {
   trackColour,
 } from "@/lib/human";
 import type { Observation, TrackedPerson } from "@/lib/scene";
-import { AssignIdentity } from "./identity";
+import { AssignIdentity, ConfirmLikely } from "./identity";
 
 /** Whether what is on screen is happening now, and if not, why. */
 export type Watching = "off" | "waiting" | "live" | "paused" | "unavailable";
@@ -116,6 +116,9 @@ function PersonCard({
       <p className={`mt-2 text-sm ${isKnown(identity) && !track.crowded ? "" : "text-warn"}`}>
         {identityWords(track)}
       </p>
+      {identity.likely?.name && (
+        <ConfirmLikely segmentId={track.segment_id} {...identity.likely} name={identity.likely.name} />
+      )}
       {/* A new segment is someone else as far as anyone knows: a form open for the old one closes. */}
       <AssignIdentity
         key={track.segment_id}
@@ -136,6 +139,21 @@ function PersonCard({
             <>
               <dt className="text-muted">Confidence</dt>
               <dd>{Math.round(track.confidence * 100)}%</dd>
+            </>
+          )}
+          {identity.alike != null && (
+            <>
+              <dt className="text-muted">Face</dt>
+              <dd>
+                {Math.round(identity.alike * 100)} out of 100 alike to the one enrolled (40 is
+                enough)
+              </dd>
+            </>
+          )}
+          {identity.face_seen != null && (
+            <>
+              <dt className="text-muted">Face last seen</dt>
+              <dd>{formatEventTime(identity.face_seen, source)}</dd>
             </>
           )}
           <dt className="text-muted">Body pose</dt>

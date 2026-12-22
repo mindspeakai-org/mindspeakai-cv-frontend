@@ -26,8 +26,10 @@ import { DailyActivity } from "./daily";
 import { DoorwayControls, DoorwayLayer } from "./doorway";
 import { History } from "./history";
 import { PeopleHere, type Watching } from "./people-here";
+import { WhoIsPresent } from "./presence";
 import { RoomOverview } from "./room";
 import { Timeline } from "./timeline";
+import { Validation } from "./validation";
 
 const FILE = "file"; // the choice of a video file instead of a camera
 const NAMES: Record<Category, string> = { people: "People", objects: "Objects", pets: "Pets" };
@@ -43,8 +45,21 @@ const TRACK_PARTS: [keyof TrackDrawing, string][] = [
   ["names", "Names"],
   ["posture", "Posture"],
   ["skeletons", "Skeletons"],
+  ["candidates", "Uncounted boxes"],
 ];
 const MODEL_STATES = { loaded: "", unavailable: "Not available", not_loaded: "Not loaded yet" };
+const POSTURE_READERS = { learned: "Rules, then learned model", rules: "Rules" };
+const DETECTOR_FAMILIES: [string, string][] = [
+  ["yolox_", "YOLOX-"],
+  ["dfine_", "D-FINE-"],
+  ["rtdetr_v2_", "RT-DETRv2-"],
+];
+
+/** "yolox_tiny" → "YOLOX-tiny", "dfine_n" → "D-FINE-n". */
+function detectorName(model: string): string {
+  const [prefix, name] = DETECTOR_FAMILIES.find(([p]) => model.startsWith(p)) ?? ["", ""];
+  return prefix ? name + model.slice(prefix.length) : model;
+}
 const CAMERA_STATES: Record<CameraState, string> = {
   off: "Off",
   starting: "Starting",
@@ -83,6 +98,7 @@ function Watcher() {
     names: true,
     posture: true,
     skeletons: false,
+    candidates: true,
   });
   const [doorway, setDoorway] = useState<{ drawing: boolean; draft: Doorway | null }>({
     drawing: false,
@@ -325,9 +341,16 @@ function Watcher() {
           today={today}
           segments={session?.segments}
         />
+        <Validation
+          observation={seen}
+          source={fromFile ? "video" : "camera"}
+          pace={monitor.pace}
+          notes={monitor.notes}
+        />
       </div>
 
       <aside className="space-y-8">
+        <WhoIsPresent running={running} />
         <RoomOverview watching={watching} observation={seen} />
         <InView observation={seen} />
         <Health
@@ -551,11 +574,10 @@ function Health({
     ["Body pose", model(human?.pose, cost("pose_ms"))],
     ["Faces", model(human?.faces, cost("face_ms"))],
     ["Round trip", roundTrip !== null ? `${Math.round(roundTrip)} ms` : "–"],
-    [
-      "Detector",
-      detector ? `${detector.model.replace("yolox_", "YOLOX-")}, ${detector.input_size} px` : "–",
-    ],
+    ["Detector", detector ? `${detectorName(detector.model)}, ${detector.input_size} px` : "–"],
+    ["Postures", human?.posture ? POSTURE_READERS[human.posture] : "–"],
   ];
+  const problems = Object.entries(human?.problems ?? {});
   return (
     <section>
       <h2 className="font-semibold">Health</h2>
@@ -572,6 +594,15 @@ function Health({
           </div>
         ))}
       </dl>
+      {problems.length > 0 && (
+        <ul className="mt-2 space-y-1 text-xs text-warn" data-testid="health-problems">
+          {problems.map(([part, why]) => (
+            <li key={part}>
+              {part === "pose" ? "Body pose" : "Faces"}: {why}
+            </li>
+          ))}
+        </ul>
+      )}
       <p className="mt-3 text-xs text-muted">
         Round trip is from taking a frame to seeing its answer. People are followed with numbers
         that last for this session only. Names come from enrolled faces, or from you.

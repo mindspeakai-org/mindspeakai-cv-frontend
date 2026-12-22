@@ -10,10 +10,13 @@ const LINKS = [
   ["/people", "People"],
   ["/activities", "Activities"],
   ["/record", "Record"],
+  ["/collect", "Collect"],
+  ["/annotate", "Annotate"],
   ["/clips", "Clips"],
   ["/train", "Train"],
   ["/live", "Live"],
   ["/monitor", "Monitor"],
+  ["/check", "Check"],
 ] as const;
 
 export function Nav() {

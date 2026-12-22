@@ -7,6 +7,33 @@ import { assignSegment, usePeople } from "@/lib/api";
 
 const NOBODY = "nobody";
 
+/** Agrees with who someone probably is, without waiting for their face. */
+export function ConfirmLikely({
+  segmentId,
+  person_id,
+  name,
+}: {
+  segmentId: string;
+  person_id: number;
+  name: string;
+}) {
+  const [error, setError] = useState<unknown>(null);
+  return (
+    <>
+      <Button
+        className="mt-2 mr-2 h-9 px-3"
+        onClick={() => {
+          setError(null);
+          assignSegment(segmentId, person_id).catch(setError);
+        }}
+      >
+        Yes, this is {name}
+      </Button>
+      <ErrorNote error={error} />
+    </>
+  );
+}
+
 /**
  * Says who a stretch of a track is, corrects it, or clears it to nobody in particular. The
  * backend refuses someone who is already someone else at the same time, and says why.

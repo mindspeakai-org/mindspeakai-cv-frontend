@@ -65,6 +65,35 @@ test("recent values give a steady middle", () => {
   assert.equal(recent.mean(), null);
 });
 
+test("the 95th percentile of recent values is by the nearest rank", () => {
+  const recent = new Recent(100);
+  assert.equal(recent.percentile(0.95), null);
+  for (let value = 1; value <= 100; value++) recent.add(value);
+  assert.equal(recent.percentile(0.95), 95);
+  assert.equal(recent.percentile(0.5), 50);
+  assert.equal(recent.percentile(1), 100);
+  recent.clear();
+  recent.add(7);
+  assert.equal(recent.percentile(0.95), 7);
+});
+
+test("an older backend's answer has no candidates", () => {
+  const seen = readObservation({
+    type: "observation",
+    camera_id: "c",
+    frame_id: 1,
+    timestamp_ms: 0,
+    source: "camera",
+    frame_width: 10,
+    frame_height: 10,
+    people: [],
+    objects: [],
+    pets: [],
+    metrics: { inference_ms: 1, processing_fps: null },
+  });
+  assert.deepEqual(seen.candidates, []);
+});
+
 test("reconnecting waits longer each time, up to a limit", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 9].map(retryDelay), [1000, 2000, 4000, 8000, 10000, 10000]);
 });

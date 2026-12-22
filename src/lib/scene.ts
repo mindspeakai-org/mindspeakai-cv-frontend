@@ -15,8 +15,39 @@ export type Detection = {
   confidence: number;
 };
 
-export type Posture = "sitting" | "standing" | "walking" | "lying" | "unknown";
+export type Posture = "sitting" | "standing" | "walking" | "bending" | "lying" | "unknown";
 export type Occupancy = "occupied" | "empty" | "uncertain" | "unavailable" | "paused";
+
+/** Why a posture is unknown, or why the latest pose disagrees with the posture shown. */
+export type PostureReason =
+  | "no_pose" // no body points could be read, or none lately
+  | "torso_hidden"
+  | "torso_short" // the torso points at the camera
+  | "torso_tilted"
+  | "legs_hidden"
+  | "legs_unclear"
+  | "legs"
+  | "seat"
+  | "lowered" // legs hidden, head well below where they last stood
+  | "flat"
+  | "tilted"
+  | "learned"; // the rules couldn't tell; the learned classifier could
+
+/** How a track was shown to be a person: its box moved or held a new shape, the picture in it
+ * changed, it was detected confidently for a moment, or a face was seen in it. None needs the
+ * person to move. Until then it is a candidate, not counted. */
+export type Verification = "moved" | "changed" | "detected" | "face";
+
+/** A box followed but not yet shown to be a person: not counted, nothing kept about it. */
+export type Candidate = {
+  track_id: number;
+  observed: boolean;
+  bbox: Detection["bbox"];
+  confidence: number | null;
+  seconds: number; // since first seen
+  mean_confidence?: number | null; // detection's average so far; steady and high counts it
+  face_looked?: boolean; // whether a face was looked for in it (none found, or it'd count)
+};
 
 /**
  * How sure the backend is of who someone is. unknown: a face seen often that matches nobody
@@ -31,6 +62,13 @@ export type Identity = {
   name: string | null;
   source: "face" | "manual" | null;
   status: IdentityStatus;
+  // How sure a face is of the name, 0.5 (just enough) to 1: a guide, not a probability. Null
+  // unless a face named them. These are absent from an older backend.
+  confidence?: number | null;
+  alike?: number | null; // how alike the face is to the one enrolled, -1 to 1
+  face_seen?: number | null; // ms, when the face was last seen clearly
+  // Who they probably are after people crossed, by what they wear. Never kept in the history.
+  likely?: { person_id: number; name: string | null; alike: number } | null;
 };
 
 /** Times in ms are frame times, like timestamp_ms. Seconds are lengths of time. */
@@ -43,11 +81,21 @@ export type TrackedPerson = {
   confidence: number | null;
   crowded: boolean; // overlapping someone, so identity is on hold
   identity: Identity;
-  posture: { state: Posture; since: number | null; seconds: number };
+  posture: {
+    state: Posture;
+    since: number | null;
+    seconds: number;
+    // Share of recent poses that agree, 0 to 1, weighted by how well each was seen. Not a
+    // calibrated probability. Null while unknown. Absent from an older backend.
+    confidence?: number | null;
+    reason?: PostureReason | null; // why unknown, or why the latest pose disagrees
+  };
+  speed?: number | null; // body heights a second, over the last second
+  verified_by?: Verification | null;
   observed_seconds: number;
   first_seen: number;
   // 33 MediaPipe points [x px, y px, visibility], only while skeletons are asked for.
-  pose: { available: boolean; points?: [number, number, number][] };
+  pose: { available: boolean; age?: number; points?: [number, number, number][] };
 };
 
 export type RoomState = {
@@ -57,6 +105,7 @@ export type RoomState = {
   followed: number; // confirmed people seen in this frame
   missing: number; // confirmed people briefly out of sight
   tentative: number; // boxes not yet confirmed as people
+  unverified?: number; // confirmed boxes not yet shown to be people (candidates)
   left: number; // people followed and gone this session
   occupied_seconds: number | null;
   last_person_at: number | null;
@@ -130,6 +179,7 @@ export type Observation = {
   session_id: string | null;
   room: RoomState | null;
   tracks: TrackedPerson[];
+  candidates: Candidate[];
   events: MonitorEvent[]; // new in this frame, though possibly dated earlier
 };
 
@@ -147,7 +197,7 @@ export type OptionsMessage = { type: "options"; skeleton: boolean };
 
 export type MonitorMessage = Observation | StatusMessage | OptionsMessage;
 
-type Following = "session_id" | "room" | "tracks" | "events";
+type Following = "session_id" | "room" | "tracks" | "candidates" | "events";
 
 /** Fills in what a backend that doesn't follow people leaves out. */
 export function readObservation(
@@ -158,6 +208,7 @@ export function readObservation(
     session_id: message.session_id ?? null,
     room: message.room ?? null,
     tracks: message.tracks ?? [],
+    candidates: message.candidates ?? [],
     events: message.events ?? [],
   };
 }
@@ -214,6 +265,13 @@ export class Recent {
     const sorted = [...this.values].sort((a, b) => a - b);
     const middle = sorted.length >> 1;
     return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  }
+
+  /** The value `share` of the way up, 0 to 1, by the nearest rank. */
+  percentile(share: number): number | null {
+    if (this.values.length === 0) return null;
+    const sorted = [...this.values].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.ceil(share * sorted.length) - 1)] ?? sorted[0];
   }
 
   mean(): number | null {

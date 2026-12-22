@@ -12,10 +12,20 @@ import {
   type Observation,
   type PartCosts,
 } from "./scene";
+import { AnswerRate, KEPT_NOTES, trackingNotes, type TrackingNote } from "./validation";
 
 const MAX_RATE = 15; // frames a second; people and objects don't need more
-const LONGEST = 640; // pixels along the longer side; the detector looks at 416
+const LONGEST = 1280; // pixels along the longer side: at 640 a face across a room is too small
 const KEPT_EVENTS = 500; // as many as the backend keeps of a session's history
+
+/** How quickly answers come back, as measured in the browser. */
+export type Pace = {
+  rate: number | null; // answers a second, over the last few seconds
+  roundTrip: { median: number | null; p95: number | null }; // ms, over the last 100 answers
+  answers: number; // since starting
+};
+
+const NO_PACE: Pace = { rate: null, roundTrip: { median: null, p95: null }, answers: 0 };
 
 /** off: not started. live: frames are being analysed. ended: stopped for a reason in `error`. */
 export type Connection = "off" | "connecting" | "live" | "reconnecting" | "ended";
@@ -37,6 +47,7 @@ export type MonitorOptions = {
  *
  * What happened (events) is gathered from every answer, so none is missed between renders, and
  * kept after stopping, with the session it belongs to, until the next session replaces them.
+ * So are tracking notes, for validation: made here by comparing answers, never stored.
  */
 export function useMonitor({
   video,
@@ -51,6 +62,8 @@ export function useMonitor({
   const [connection, setConnection] = useState<Connection>("off");
   const [error, setError] = useState<string | null>(null);
   const [roundTrip, setRoundTrip] = useState<number | null>(null);
+  const [pace, setPace] = useState<Pace>(NO_PACE);
+  const [notes, setNotes] = useState<TrackingNote[]>([]);
   const [costs, setCosts] = useState<PartCosts>(NO_COSTS);
   const [events, setEvents] = useState<MonitorEvent[]>([]);
   const [session, setSession] = useState<{ id: string; source: Observation["source"] } | null>(
@@ -74,6 +87,10 @@ export function useMonitor({
     let sentAt = 0;
     let lastVideoTime = -1;
     const trips = new Recent();
+    const longTrips = new Recent(100);
+    const answers = new AnswerRate();
+    let answered = 0;
+    let previous: Observation | null = null;
     const parts = { tracking_ms: new Recent(), pose_ms: new Recent(), face_ms: new Recent() };
     const canvas = document.createElement("canvas");
 
@@ -124,9 +141,22 @@ export function useMonitor({
         // Only an observation answers a frame. Anything else, such as a status, is just noted.
         if (message.type !== "observation") return;
         waiting = false;
-        trips.add(performance.now() - sentAt);
+        const arrived = performance.now();
+        trips.add(arrived - sentAt);
+        longTrips.add(arrived - sentAt);
+        answers.add(arrived);
+        answered += 1;
         setRoundTrip(trips.median());
+        setPace({
+          rate: answers.rate(),
+          roundTrip: { median: longTrips.median(), p95: longTrips.percentile(0.95) },
+          answers: answered,
+        });
         const seen = readObservation(message);
+        const changes = trackingNotes(previous, seen);
+        if (previous?.session_id !== seen.session_id) setNotes(changes);
+        else if (changes.length > 0) setNotes((now) => [...now, ...changes].slice(-KEPT_NOTES));
+        previous = seen;
         for (const [name, recent] of Object.entries(parts)) {
           const ms = seen.metrics[name as keyof PartCosts];
           if (ms !== undefined) recent.add(ms);
@@ -155,6 +185,7 @@ export function useMonitor({
       socket.onclose = (event) => {
         if (stopped) return;
         clearTimeout(timer);
+        answers.clear(); // the pace after reconnecting is measured afresh
         setObservation(null); // nothing is in view until the backend answers again
         const known = CLOSED[event.code];
         if (known && !known.retry) {
@@ -179,6 +210,7 @@ export function useMonitor({
       setConnection("off");
       setObservation(null);
       setRoundTrip(null);
+      setPace(NO_PACE);
       setError(null);
     };
   }, [video, running, cameraId, source]);
@@ -209,5 +241,16 @@ export function useMonitor({
       socket.send(JSON.stringify({ options: { skeleton } }));
   }, [skeleton]);
 
-  return { observation, connection, error, roundTrip, costs, cameraStatus: now, events, session };
+  return {
+    observation,
+    connection,
+    error,
+    roundTrip,
+    pace,
+    costs,
+    cameraStatus: now,
+    events,
+    notes,
+    session,
+  };
 }

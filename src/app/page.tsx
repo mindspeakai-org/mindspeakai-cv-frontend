@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { ErrorNote, PageTitle } from "@/components/ui";
-import { useActivities, useMe, usePeople, useSummary } from "@/lib/api";
+import { useActivities, useMe, useMonitorStatus, usePeople, useSummary } from "@/lib/api";
+import { useWorkflow } from "@/lib/household";
 
 const TARGET_CLIPS = 25;
 const TARGET_SESSIONS = 2;
@@ -12,6 +13,8 @@ export default function Overview() {
   const { data: people, error: peopleError } = usePeople();
   const { data: activities, error: activitiesError } = useActivities();
   const { data: summary, error: summaryError } = useSummary();
+  const { data: workflow } = useWorkflow();
+  const { data: monitor } = useMonitorStatus();
   const loaded = people && activities && summary;
 
   return (
@@ -22,6 +25,79 @@ export default function Overview() {
         Overview
       </PageTitle>
       <ErrorNote error={peopleError ?? activitiesError ?? summaryError} />
+
+      {me?.owner && workflow && (
+        <section
+          aria-label="Household workflow"
+          className="mb-8 rounded-md border border-line bg-panel p-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold">Household monitoring workflow</h2>
+              <p className="mt-0.5 text-xs text-muted">
+                Active posture model: <strong>{workflow.current_model_version}</strong>
+                {monitor?.detector && ` · Detector: ${monitor.detector.model}`}
+              </p>
+            </div>
+            <span className="flex items-center gap-4">
+              <Link href="/check" className="text-sm text-accent underline">
+                Check camera and computer
+              </Link>
+              <Link
+                href={workflow.recommended_next_action.href}
+                className="inline-flex h-9 items-center rounded-md bg-accent px-3.5 text-sm font-medium text-accent-ink hover:opacity-90"
+              >
+                Next: {workflow.recommended_next_action.title}
+              </Link>
+            </span>
+          </div>
+
+          <ol className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-7">
+            {workflow.steps.map((step, idx) => (
+              <li key={step.id}>
+                <Link
+                  href={step.href}
+                  className={`block rounded border px-3 py-2 text-xs ${
+                    step.done
+                      ? "border-accent/50 bg-accent/10 text-ink"
+                      : "border-line text-muted hover:border-muted"
+                  }`}
+                >
+                  <span className="tabular-nums opacity-70">{idx + 1}. </span>
+                  {step.title}
+                </Link>
+              </li>
+            ))}
+          </ol>
+
+          <div className="mt-4 flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted">
+            <span>Model: {workflow.model_ready ? "Ready" : "Missing dependencies"}</span>
+            <span>Dataset: {workflow.dataset_ready ? "Ready to train" : "Needs more footage/labels"}</span>
+            <span>
+              Camera: {monitor?.watching ? `Connected (${monitor.watching.camera_id})` : "Idle"}
+            </span>
+            {workflow.training.running && <span className="text-accent">Training in progress…</span>}
+            {workflow.latest_evaluation && (
+              <span>
+                Active model on kept-back footage: macro F1{" "}
+                {(workflow.latest_evaluation.macro_f1 * 100).toFixed(1)}%
+              </span>
+            )}
+            {workflow.affected_models > 0 && (
+              <span className="text-warn">
+                {workflow.affected_models} model(s) learned from data deleted since: train again
+              </span>
+            )}
+          </div>
+          {workflow.missing_dependencies.length > 0 && (
+            <ul className="mt-2 list-disc pl-5 text-xs text-bad">
+              {workflow.missing_dependencies.map((dep) => (
+                <li key={dep}>{dep}</li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {me?.owner && loaded && (people.length === 0 || activities.length === 0) && (
         <p className="text-sm">

@@ -2,6 +2,7 @@
  * Words, colours and places for people followed on the Monitor page. Kept free of React so its
  * logic can be tested with plain Node: `pnpm test`.
  */
+import type { FaceSamples, PresentPerson } from "./api.ts";
 import {
   placeBox,
   type Detection,
@@ -9,6 +10,7 @@ import {
   type MonitorEvent,
   type Occupancy,
   type Posture,
+  type PostureReason,
   type TrackedPerson,
 } from "./scene.ts";
 import { BODY } from "./skeleton.ts";
@@ -45,14 +47,50 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${rest}s`;
 }
 
-export const POSTURES: Posture[] = ["sitting", "standing", "walking", "lying", "unknown"];
+export const POSTURES: Posture[] = [
+  "sitting",
+  "standing",
+  "walking",
+  "bending",
+  "lying",
+  "unknown",
+];
 export const POSTURE_NAMES: Record<Posture, string> = {
   sitting: "Sitting",
   standing: "Standing",
   walking: "Walking",
+  bending: "Bending",
   lying: "Lying down",
   unknown: "Posture unclear",
 };
+
+/** What is missing when a posture is unknown, or what the latest pose saw instead. */
+export const REASON_WORDS: Record<PostureReason, string> = {
+  no_pose: "no body seen lately",
+  torso_hidden: "body hidden",
+  torso_short: "facing the camera too squarely to measure",
+  torso_tilted: "leaning, legs unclear",
+  legs_hidden: "legs hidden",
+  legs_unclear: "legs unclear",
+  legs: "legs say otherwise",
+  seat: "on a seat, legs hidden",
+  lowered: "sat down, legs hidden",
+  flat: "lying flat",
+  tilted: "leaning over",
+  learned: "read by the learned model",
+};
+
+/**
+ * How sure the posture is: "sure 80%", or why it isn't known. The share is of recent poses that
+ * agree, weighted by how well each was seen: a guide, not a probability.
+ */
+export function postureCertainty(posture: TrackedPerson["posture"]): string {
+  const why = posture.reason ? REASON_WORDS[posture.reason] : null;
+  if (posture.state === "unknown") return why ? `unclear: ${why}` : "unclear";
+  if (posture.confidence == null) return why ?? "";
+  const sure = `sure ${Math.round(posture.confidence * 100)}%`;
+  return why ? `${sure}, ${why}` : sure;
+}
 
 /** "Sitting for 12m 34s". A posture that isn't clear has no length worth giving. */
 export function postureFor(posture: TrackedPerson["posture"]): string {
@@ -99,7 +137,62 @@ export const IDENTITY_WORDS: Record<IdentityStatus, string> = {
 };
 
 export function identityWords(track: Pick<TrackedPerson, "crowded" | "identity">): string {
-  return IDENTITY_WORDS[track.crowded ? "suspended" : track.identity.status];
+  const { identity } = track;
+  if (!track.crowded && identity.likely?.name)
+    return `Probably ${identity.likely.name}, by their clothes. Waiting to see their face`;
+  const words = IDENTITY_WORDS[track.crowded ? "suspended" : identity.status];
+  return !track.crowded && identity.confidence != null
+    ? `${words}, ${Math.round(identity.confidence * 100)}% sure`
+    : words;
+}
+
+/** How present someone is, in words. `words` says it, `detail` adds to it. */
+export function presenceWords(
+  person: PresentPerson,
+  source: "camera" | "video",
+): { state: "here" | "unsure" | "away"; words: string; detail: string } {
+  const last = formatEventTime(person.last_seen, source);
+  const visits = person.visits > 1 ? `, visit ${person.visits}` : "";
+  if (person.ended === null)
+    return {
+      state: "here",
+      words: person.posture ? postureFor(person.posture) : "Here",
+      detail: `In the room for ${formatDuration(person.seconds)}${visits}`,
+    };
+  if (person.likely)
+    return { state: "unsure", words: "Probably here", detail: `Last identified at ${last}` };
+  if (person.ended === "left")
+    return {
+      state: "away",
+      words: `Left at ${last}`,
+      detail: `Was in the room for ${formatDuration(person.seconds)}${visits}`,
+    };
+  return { state: "unsure", words: "Not sure", detail: `Last identified at ${last}` };
+}
+
+/** Those here first, then those who may be, then those who left, the latest first. */
+export function sortPresence(people: PresentPerson[]): PresentPerson[] {
+  const order = { here: 0, unsure: 1, away: 2 };
+  const rank = (person: PresentPerson) => order[presenceWords(person, "camera").state];
+  return [...people].sort((a, b) => rank(a) - rank(b) || b.arrived - a.arrived);
+}
+
+/** What was learnt of a face, and which side to show again if it was missed. */
+export function describeSamples({ samples, views }: FaceSamples): string {
+  const missed = (["left", "right"] as const).filter((view) => views[view] === 0);
+  const now = `Saved. ${samples} ${samples === 1 ? "sample" : "samples"} of this face are kept.`;
+  if (missed.length === 0) return `${now} The front and both sides were seen.`;
+  const sides = missed.length === 2 ? "either side" : `the ${missed[0]}`;
+  return `${now} It wasn't seen turned to ${sides}: scan again to add that.`;
+}
+
+/** "Sam 93%" when their face was recognised, "probably Sam" by their clothes, or "". */
+function nameWithCertainty({ identity }: TrackedPerson): string {
+  if (identity.name)
+    return identity.confidence != null
+      ? `${identity.name} ${Math.round(identity.confidence * 100)}%`
+      : identity.name;
+  return identity.likely?.name ? `probably ${identity.likely.name}` : "";
 }
 
 /** The label on a box over the picture, from the parts chosen. Empty means no label. */
@@ -109,9 +202,11 @@ export function trackLabel(
 ): string {
   const parts: string[] = [];
   if (show.number) parts.push(`#${track.track_id}`);
-  if (show.name && track.identity.name) parts.push(track.identity.name);
+  if (show.name && nameWithCertainty(track)) parts.push(nameWithCertainty(track));
   if (show.posture && track.posture.state !== "unknown")
     parts.push(`${POSTURE_NAMES[track.posture.state]} ${formatDuration(track.posture.seconds)}`);
+  if (show.posture && show.confidence && track.posture.confidence != null)
+    parts.push(`sure ${Math.round(track.posture.confidence * 100)}%`);
   if (show.confidence && track.confidence !== null)
     parts.push(`${Math.round(track.confidence * 100)}%`);
   if (parts.length > 0 && !track.observed) parts.push("out of sight");
@@ -147,7 +242,10 @@ export function overlap(a: Detection["bbox"], b: Detection["bbox"]): number {
 }
 
 /** People found in a frame who aren't followed yet: no box of someone seen there matches them. */
-export function untracked(people: Detection[], tracks: TrackedPerson[]): Detection[] {
+export function untracked(
+  people: Detection[],
+  tracks: Pick<TrackedPerson, "observed" | "bbox">[],
+): Detection[] {
   const seen = tracks.filter((track) => track.observed);
   return people.filter((person) => !seen.some((track) => overlap(person.bbox, track.bbox) >= 0.5));
 }
@@ -186,6 +284,7 @@ const DOING: Record<Posture, string> = {
   sitting: "started sitting",
   standing: "started standing",
   walking: "started walking",
+  bending: "bent down",
   lying: "lay down",
   unknown: "is in a posture that isn't clear",
 };
@@ -209,6 +308,8 @@ const HOLD_REASONS: Record<string, string> = {
   separated: "people overlapping",
   appeared_beside: "someone appeared beside them",
   was_hidden: "they were out of sight beside someone",
+  was_away: "they were out of sight for a while",
+  not_recognised: "the face that came back isn't theirs",
   beside_hidden: "someone beside them went out of sight",
   moved_during_gap: "they moved while nothing was watched",
   identity_conflict: "their face now looks like someone else's",

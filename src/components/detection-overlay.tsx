@@ -3,6 +3,7 @@ import { placeSkeleton, trackColour, trackLabel, untracked } from "@/lib/human";
 import {
   CATEGORIES,
   placeBox,
+  type Candidate,
   type Category,
   type Detection,
   type Observation,
@@ -22,6 +23,7 @@ export type TrackDrawing = {
   names: boolean;
   posture: boolean;
   skeletons: boolean;
+  candidates: boolean; // boxes followed but not yet shown to be people
 };
 
 const NO_TRACK_DRAWING: TrackDrawing = {
@@ -29,7 +31,11 @@ const NO_TRACK_DRAWING: TrackDrawing = {
   names: true,
   posture: true,
   skeletons: false,
+  candidates: true,
 };
+
+/** Grey: a box that isn't counted as anyone, whatever it looks like. */
+export const CANDIDATE_COLOUR = "#cbd5d1";
 
 /**
  * Draws what was found over the picture. Put it inside the box that holds the video, which must
@@ -37,6 +43,8 @@ const NO_TRACK_DRAWING: TrackDrawing = {
  *
  * People being followed keep their colour from frame to frame. A box where someone is expected
  * but wasn't seen is dashed and faded. People found but not yet followed get a plain box.
+ * Candidates, followed but not yet shown to be people (a coat on a door, often), are grey and
+ * dotted, and say they aren't counted.
  */
 export function DetectionOverlay({
   observation,
@@ -51,9 +59,11 @@ export function DetectionOverlay({
   mirrored: boolean;
   tracks?: TrackDrawing;
 }) {
-  const { frame_width: width, frame_height: height, tracks } = observation;
+  const { frame_width: width, frame_height: height, tracks, candidates } = observation;
   const found = (category: Category) =>
-    category === "people" ? untracked(observation.people, tracks) : observation[category];
+    category === "people"
+      ? untracked(observation.people, [...tracks, ...candidates])
+      : observation[category];
   return (
     <div className="pointer-events-none absolute inset-0" aria-hidden data-testid="overlay">
       {shown.people && drawing.skeletons && (
@@ -72,6 +82,18 @@ export function DetectionOverlay({
           />
         )),
       )}
+      {shown.people &&
+        drawing.candidates &&
+        candidates.map((candidate) => (
+          <Unverified
+            key={candidate.track_id}
+            candidate={candidate}
+            width={width}
+            height={height}
+            mirrored={mirrored}
+            label={drawing.labels ? `#${candidate.track_id} not counted yet` : ""}
+          />
+        ))}
       {shown.people &&
         tracks.map((track) => (
           <Followed
@@ -161,6 +183,43 @@ function Followed({
     >
       {label && (
         <Label top={place.top} colour={colour}>
+          {label}
+        </Label>
+      )}
+    </div>
+  );
+}
+
+function Unverified({
+  candidate,
+  width,
+  height,
+  mirrored,
+  label,
+}: {
+  candidate: Candidate;
+  width: number;
+  height: number;
+  mirrored: boolean;
+  label: string;
+}) {
+  const place = placeBox(candidate.bbox, width, height, mirrored);
+  return (
+    <div
+      data-category="candidate"
+      data-track={candidate.track_id}
+      className="absolute rounded-sm border-2 border-dotted"
+      style={{
+        left: `${place.left}%`,
+        top: `${place.top}%`,
+        width: `${place.width}%`,
+        height: `${place.height}%`,
+        borderColor: CANDIDATE_COLOUR,
+        opacity: candidate.observed ? 0.9 : 0.5,
+      }}
+    >
+      {label && (
+        <Label top={place.top} colour={CANDIDATE_COLOUR}>
           {label}
         </Label>
       )}

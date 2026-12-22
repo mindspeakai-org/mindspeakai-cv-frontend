@@ -16,7 +16,7 @@ live. It does no recognition itself.
 
 ## Run it
 
-The easiest way is `./dev.sh` in the main repository, which starts the backend too.
+The easiest way is `./start.sh` in the main repository, which starts the backend too.
 
 To run only the dashboard you need [Node.js](https://nodejs.org) 20.9 or newer,
 [pnpm](https://pnpm.io), and the backend already running on http://127.0.0.1:8000:
@@ -38,15 +38,15 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | Page | What it does |
 |---|---|
 | Overview | Usable clips and sessions per person and activity |
-| People | Add people with consent, enrol their face, delete them and all their data |
+| People | Add people with consent, enrol their face from several sides, add to it or remove it, see what is remembered of them, delete them and all their data |
 | Activities | Add things to recognise, and background clips |
 | Record | Countdown, record several takes, upload and check each one. Can also record someone copying another person, for testing |
 | Clips | Replay with landmarks, choose which clips to use |
 | Train | Train on the used clips and see how well it does on held-out ones, for activities and personal styles |
 | Live | Recognise the person, the activity, whose style it is, and when someone is copying another person. Frames are not saved |
-| Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Follows each person, tells their posture, puts names to them by face or by you, and keeps a history and daily totals you can correct or delete. Needs no training. Frames are not saved |
+| Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Follows each person, tells their posture, puts names to them by face or by you, shows who is present and who came and went, and keeps a history and daily totals you can correct or delete. Needs no training. Frames are not saved |
 | Join | Where an invite link leads. Only used on the internet |
-| Pair | Where a phone enters its code. Only used with `phone.sh` |
+| Pair | Where a phone enters its code. Only used with `./start.sh --phone` |
 
 ## Finding your way around
 
@@ -74,7 +74,7 @@ PHONE_BUILD=1 NEXT_PUBLIC_API_URL=/api pnpm build
 ```
 
 `pnpm test` checks the logic in `src/lib/` with Node's own test runner. `pnpm test:browser` builds
-the dashboard and drives the Monitor page in Chromium with a fake camera and a fake backend, in
+the dashboard and drives the Monitor, People and Collect pages in Chromium with a fake camera and a fake backend, in
 `e2e/`, so it needs neither.
 
 This uses a recent Next.js that differs from older guides; read `AGENTS.md` before changing it.
@@ -84,8 +84,8 @@ is not. Which hand someone uses is part of their style.
 
 ## On a phone
 
-`phone.sh` in the main repository builds the dashboard as plain files, into `out/`, and the backend
-serves them over HTTPS at the same address as the API. `cacheComponents` is off in that build because
+`./start.sh --phone` in the main repository builds the dashboard as plain files, into `out/`, and
+the backend serves them over HTTPS at the same address as the API. `cacheComponents` is off in that build because
 static export doesn't support it.
 
 ## On the internet

@@ -11,6 +11,7 @@ const POSTURE_COLOURS: Record<Posture, string> = {
   sitting: "#0072b2",
   standing: "#e69f00",
   walking: "#009e73",
+  bending: "#56b4e9",
   lying: "#cc79a7",
   unknown: "#8b9893",
 };
