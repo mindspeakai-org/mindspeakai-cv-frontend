@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test src/lib/*.test.ts",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "next": "16.5.2",
@@ -15,6 +17,7 @@
     "swr": "^2.5.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",

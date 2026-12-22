@@ -1,7 +1,7 @@
 import type { Pose } from "./api";
 
 // Pairs of MediaPipe landmark numbers to join with a line.
-const BODY = [
+export const BODY = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], // shoulders and arms
   [11, 23], [12, 24], [23, 24], // torso
   [23, 25], [25, 27], [24, 26], [26, 28], // legs

@@ -5,6 +5,7 @@ import { EnrolFace } from "@/components/enrol-face";
 import { InviteLink } from "@/components/invite-link";
 import { Button, ConfirmButton, ErrorNote, Field, inputStyle, PageTitle } from "@/components/ui";
 import { addPerson, deleteFace, deletePerson, useClips, useMe, usePeople } from "@/lib/api";
+import { PersonMemory } from "./memory";
 
 export default function People() {
   const { data: me } = useMe();
@@ -13,6 +14,7 @@ export default function People() {
   const [name, setName] = useState("");
   const [consent, setConsent] = useState(false);
   const [enrolling, setEnrolling] = useState<number | null>(null);
+  const [remembering, setRemembering] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
 
   async function add(event: React.FormEvent) {
@@ -98,14 +100,25 @@ export default function People() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {me?.owner && (
+                    <Button
+                      aria-expanded={remembering === person.id}
+                      aria-label={`What is remembered of ${person.name}`}
+                      onClick={() =>
+                        setRemembering(remembering === person.id ? null : person.id)
+                      }
+                    >
+                      {remembering === person.id ? "Hide history" : "History"}
+                    </Button>
+                  )}
                   <Button
                     aria-expanded={enrolling === person.id}
                     onClick={() => setEnrolling(enrolling === person.id ? null : person.id)}
                   >
                     {enrolling === person.id
-                      ? "Cancel"
+                      ? "Close"
                       : person.has_face
-                        ? "Enrol face again"
+                        ? "Update face"
                         : "Enrol face"}
                   </Button>
                   {me?.owner && me.hosted && <InviteLink person={person} />}
@@ -118,11 +131,12 @@ export default function People() {
                   )}
                   <ConfirmButton
                     label={me?.owner ? "Delete" : "Delete me"}
-                    question={`Delete ${person.name} and ${clipCount}?`}
+                    question={`Delete ${person.name}, ${clipCount} and all household footage of them?`}
                     onConfirm={() => deletePerson(person.id).catch(setError)}
                   />
                 </div>
               </div>
+              {remembering === person.id && <PersonMemory person={person} />}
               {enrolling === person.id && (
                 <EnrolFace person={person} onDone={() => setEnrolling(null)} />
               )}
