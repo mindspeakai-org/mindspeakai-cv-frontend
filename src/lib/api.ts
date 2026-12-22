@@ -2,6 +2,7 @@ import useSWR, { mutate } from "swr";
 import type { Diagnostics } from "./diagnostics";
 import { localDate, type Doorway } from "./human";
 import type {
+  Action,
   IdentityStatus,
   MonitorEvent,
   Occupancy,
@@ -260,7 +261,8 @@ export type MonitorStatus = {
   human?: {
     pose: ModelState;
     faces: ModelState;
-    problems?: Partial<Record<"pose" | "faces", string>>;
+    hands?: ModelState; // loaded when a hand is first near something
+    problems?: Partial<Record<"pose" | "faces" | "hands", string>>;
     posture?: "learned" | "rules"; // the rules alone, or the learned model where they can't tell
   };
 };
@@ -292,9 +294,16 @@ export type Segment = {
   seconds: Partial<Record<Posture, number>>;
 };
 
+/** Something someone did, from when to when. It is of whoever its segment is known to be. */
+export type PastAction = Pick<
+  Action,
+  "id" | "kind" | "object" | "category" | "hand" | "quality" | "signs"
+> & { segment_id: string; started_at: number; ended_at: number };
+
 export type SessionDetail = {
   session: MonitorSession;
   segments: Segment[];
+  actions?: PastAction[]; // oldest first, at most the last 500
   events: MonitorEvent[]; // oldest first, at most the last 500
   room: { state: Occupancy; started_at: number; ended_at: number | null }[];
 };

@@ -23,6 +23,7 @@ import { useCamera, type CameraState } from "@/lib/use-camera";
 import { useMonitor, type Connection } from "@/lib/use-monitor";
 import { useWakeLock } from "@/lib/use-wake-lock";
 import { DailyActivity } from "./daily";
+import { ThingsHere } from "./doing";
 import { DoorwayControls, DoorwayLayer } from "./doorway";
 import { History } from "./history";
 import { PeopleHere, type Watching } from "./people-here";
@@ -44,10 +45,14 @@ const TRACK_PARTS: [keyof TrackDrawing, string][] = [
   ["labels", "Track labels"],
   ["names", "Names"],
   ["posture", "Posture"],
+  ["actions", "Actions"],
   ["skeletons", "Skeletons"],
+  ["hands", "Hands"],
+  ["relationships", "Relationships"],
   ["candidates", "Uncounted boxes"],
 ];
 const MODEL_STATES = { loaded: "", unavailable: "Not available", not_loaded: "Not loaded yet" };
+const PARTS: Record<string, string> = { pose: "Body pose", faces: "Faces", hands: "Fingers" };
 const POSTURE_READERS = { learned: "Rules, then learned model", rules: "Rules" };
 const DETECTOR_FAMILIES: [string, string][] = [
   ["yolox_", "YOLOX-"],
@@ -72,7 +77,7 @@ const CAMERA_STATES: Record<CameraState, string> = {
 export default function Monitor() {
   return (
     <>
-      <PageTitle hint="Finds people, household objects and pets in view, follows each person and tells whether they sit, stand, walk or lie down. Enrolled faces, or you, put names to people; nothing needs training. Frames are analysed in memory on the computer running the demo, and never saved. What happened is kept as history you can correct or delete.">
+      <PageTitle hint="Finds people, household objects and pets in view, follows each person and tells whether they sit, stand, walk or lie down, and what they pick up, hold, appear to drink from and put down. Enrolled faces, or you, put names to people; nothing needs training. Frames are analysed in memory on the computer running the demo, and never saved. What happened is kept as history you can correct or delete.">
         Monitor
       </PageTitle>
       <Watcher />
@@ -97,7 +102,10 @@ function Watcher() {
     labels: true,
     names: true,
     posture: true,
+    actions: true,
     skeletons: false,
+    hands: false,
+    relationships: true,
     candidates: true,
   });
   const [doorway, setDoorway] = useState<{ drawing: boolean; draft: Doorway | null }>({
@@ -290,7 +298,7 @@ function Watcher() {
             Show boxes
           </Toggle>
           <Toggle checked={confidence} onChange={setConfidence} disabled={!boxes}>
-            Show confidence
+            Confidence and diagnostics
           </Toggle>
           {CATEGORIES.map((category) => (
             <Toggle
@@ -341,6 +349,7 @@ function Watcher() {
           today={today}
           segments={session?.segments}
         />
+        <ThingsHere observation={seen} />
         <Validation
           observation={seen}
           source={fromFile ? "video" : "camera"}
@@ -573,6 +582,8 @@ function Health({
     ["Tracking", time(cost("tracking_ms"))],
     ["Body pose", model(human?.pose, cost("pose_ms"))],
     ["Faces", model(human?.faces, cost("face_ms"))],
+    // The hand model loads when a hand is first near something, so its state says little
+    ["Actions", time(cost("interaction_ms"))],
     ["Round trip", roundTrip !== null ? `${Math.round(roundTrip)} ms` : "–"],
     ["Detector", detector ? `${detectorName(detector.model)}, ${detector.input_size} px` : "–"],
     ["Postures", human?.posture ? POSTURE_READERS[human.posture] : "–"],
@@ -598,7 +609,7 @@ function Health({
         <ul className="mt-2 space-y-1 text-xs text-warn" data-testid="health-problems">
           {problems.map(([part, why]) => (
             <li key={part}>
-              {part === "pose" ? "Body pose" : "Faces"}: {why}
+              {PARTS[part] ?? part}: {why}
             </li>
           ))}
         </ul>

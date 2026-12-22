@@ -91,7 +91,12 @@ export function useMonitor({
     const answers = new AnswerRate();
     let answered = 0;
     let previous: Observation | null = null;
-    const parts = { tracking_ms: new Recent(), pose_ms: new Recent(), face_ms: new Recent() };
+    const parts = {
+      tracking_ms: new Recent(),
+      pose_ms: new Recent(),
+      face_ms: new Recent(),
+      interaction_ms: new Recent(),
+    };
     const canvas = document.createElement("canvas");
 
     async function send() {
@@ -165,6 +170,7 @@ export function useMonitor({
           tracking_ms: parts.tracking_ms.mean(),
           pose_ms: parts.pose_ms.mean(),
           face_ms: parts.face_ms.mean(),
+          interaction_ms: parts.interaction_ms.mean(),
         });
         if (seen.session_id) {
           const id = seen.session_id;

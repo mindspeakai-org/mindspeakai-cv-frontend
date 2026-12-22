@@ -247,7 +247,7 @@ test.describe("with the camera allowed", () => {
     await page.getByLabel("People").uncheck();
     await expect(overlay.locator("[data-category=people]")).toHaveCount(0);
     await expect(page.getByTestId("count-people")).toHaveText("2"); // still counted
-    await page.getByLabel("Show confidence").check();
+    await page.getByLabel("Confidence and diagnostics").check();
     await expect(overlay.locator("[data-category=pets]")).toHaveText("dog 87%");
     await page.getByLabel("Show boxes").uncheck();
     await expect(overlay).toHaveCount(0);
@@ -685,6 +685,107 @@ function household(): Human & {
   return scenario;
 }
 
+/** The household, with Sam drinking from a bottle held in the right hand, a cup behind it. */
+function drinking(): Human {
+  const usual = household();
+  const bottle = { object: "bottle_01", category: "bottle", hand: "right", quality: "strong" };
+  const signs = [
+    ["The bottle was raised to the mouth", true],
+    ["The bottle tilted", null],
+  ];
+  const by = { track_id: 7, person_id: 1, name: "Sam" };
+  return {
+    api(method, path, query, body) {
+      const answer = usual.api(method, path, query, body);
+      if (path === `/monitor/sessions/${SESSION}` && answer?.json)
+        Object.assign(answer.json, {
+          actions: [
+            {
+              id: "a1", kind: "drinking", ...bottle, signs, source: "rules",
+              segment_id: "seg-7", started_at: T0 + 9000, ended_at: T0 + 15_200,
+            },
+          ],
+        });
+      return answer;
+    },
+    observe(frame) {
+      const seen = usual.observe(frame) as {
+        tracks: { track_id: number }[];
+        events: object[];
+        metrics: object;
+      };
+      const at = (x: number, y: number) => [x * frame.width, y * frame.height];
+      const box = (x1: number, y1: number, x2: number, y2: number) =>
+        [...at(x1, y1), ...at(x2, y2)].map(Math.round);
+      const [, , place] = FOUND.objects[0];
+      const thing = {
+        number: 1, portable: true, observed: true, predicted: false, last_seen: frame.time,
+        age: 0, confidence: 0.87, tracking: 1, held_by: null, hand: null, state: "stationary",
+      };
+      const doing = { ...bottle, since: frame.time - 4000, seconds: 4.2, signs };
+      return {
+        ...seen,
+        tracks: seen.tracks.map((track) =>
+          track.track_id === 7
+            ? {
+                ...track,
+                actions: [
+                  { id: "a1", kind: "drinking", ...doing },
+                  { id: "a2", kind: "holding", ...doing },
+                ],
+                hands: {
+                  right: {
+                    points: Array.from({ length: 21 }, (_, i) => at(0.44 + i / 1000, 0.4)),
+                    grasp: "curled", openness: 0.5, direction: 90, age: 0,
+                  },
+                },
+              }
+            : track,
+        ),
+        object_tracks: [
+          {
+            ...thing, id: "sofa_01", category: "sofa", portable: false,
+            bbox: box(...(FOUND.objects[1]?.[2] ?? place)),
+          },
+          {
+            ...thing, id: "cup_01", category: "cup", bbox: box(0.7, 0.05, 0.75, 0.15),
+            state: "temporarily_lost", observed: false, age: 3, last_seen: frame.time - 3000,
+          },
+          {
+            ...thing, id: "bottle_01", category: "bottle", bbox: box(...place),
+            state: "moving", held_by: 7, hand: "right",
+          },
+        ],
+        relationships: [
+          {
+            track_id: 7, object: "bottle_01", relation: "near_mouth", hand: "right",
+            hand_at: at(0.44, 0.4), since: frame.time - 6000, distance: 0,
+          },
+          {
+            track_id: 7, object: "cup_01", relation: "near", hand: "right",
+            hand_at: at(0.44, 0.4), since: null, distance: 0.7,
+          },
+        ],
+        events: [
+          ...(frame.id === 0
+            ? [event("d1", "drinking_started", 9000, { ...by, detail: { ...bottle, signs } })]
+            : []),
+          ...(frame.id === 1
+            ? [
+                RECOGNISED,
+                event("d0", "picked_up", 8000, {
+                  ...by,
+                  detail: { ...bottle, signs: [["It moved away from its place", true]] },
+                }),
+              ]
+            : []),
+        ],
+        metrics: { ...seen.metrics, interaction_ms: 6.1 },
+      };
+    },
+  };
+}
+
 const visit = (person_id: number, name: string, more: object) => ({
   person_id,
   name,
@@ -800,7 +901,7 @@ test.describe("following people", () => {
     await page.getByLabel("Names").uncheck();
     await expect(sam).toHaveText("#7 · Sitting 12m 34s");
     await page.getByLabel("Posture").uncheck();
-    await page.getByLabel("Show confidence").check();
+    await page.getByLabel("Confidence and diagnostics").check();
     await expect(sam).toHaveText("#7 · 91%");
     await page.getByLabel("Track labels").uncheck();
     await expect(sam).toHaveText("");
@@ -886,6 +987,92 @@ test.describe("following people", () => {
     await expect(page.getByTestId("health-faces")).toHaveText("14 ms a frame");
   });
 
+  test("what someone does with a thing: over the picture, on their card, and why", async ({
+    page,
+  }) => {
+    await fakeBackend(page, OWNER, drinking());
+    await start(page);
+    const overlay = page.getByTestId("overlay");
+    // Doing something is shown beside the posture, not in its place.
+    await expect(overlay.locator("[data-track='7'] > span > span")).toHaveText([
+      "#7 · Sam · Sitting 12m 34s",
+      "appears to be drinking from a bottle 4s",
+    ]);
+    const bottle = overlay.locator("[data-thing='bottle_01']");
+    await expect(bottle.locator("span > span")).toHaveText(["Bottle #01", "held by Sam"]);
+    await expect(overlay.locator("[data-thing='cup_01']")).toHaveCSS("border-top-style", "dashed");
+    // The bottle and the sofa are found and followed, but drawn once: with the two cups, four.
+    await expect(overlay.locator("[data-category=objects]")).toHaveCount(4);
+
+    // A line from the hand to the bottle. The cup is only near, so its line is a diagnostic.
+    await expect(overlay.locator("[data-link]")).toHaveCount(1);
+    const line = overlay.locator("[data-link='7 bottle_01'] line");
+    const video = (await page.getByLabel("Camera preview").boundingBox())!;
+    const hand = (await overlay.locator("[data-link='7 bottle_01'] circle").boundingBox())!;
+    expect(Math.abs(hand.x + hand.width / 2 - (video.x + 0.56 * video.width))).toBeLessThan(2);
+    await expect(line).toBeVisible();
+    await page.getByLabel("Confidence and diagnostics").check();
+    await expect(overlay.locator("[data-link]")).toHaveCount(2);
+    await expect(overlay.locator("[data-link='7 cup_01']")).toContainText("Near 0.7");
+    await expect(overlay.locator("[data-thing='cup_01']")).toContainText("seen 3s ago");
+    await page.getByLabel("Confidence and diagnostics").uncheck();
+
+    // Each part can be left out.
+    await expect(overlay.locator("[data-hand]")).toHaveCount(0);
+    await page.getByLabel("Hands").check();
+    await expect(overlay.locator("[data-hand='7 right'] circle")).toHaveCount(21);
+    await page.getByLabel("Relationships").uncheck();
+    await expect(overlay.locator("[data-link]")).toHaveCount(0);
+    await page.getByLabel("Actions").uncheck();
+    await expect(overlay.locator("[data-track='7'] > span > span")).toHaveCount(1);
+    await page.getByLabel("Objects").uncheck();
+    await expect(overlay.locator("[data-thing]")).toHaveCount(0);
+
+    // The card says what, with what, in which hand and for how long, and why it is thought so.
+    const doing = card(page, 7).getByTestId("doing");
+    await expect(card(page, 7)).toContainText("Sitting for 12m 34s");
+    await expect(doing).toContainText("Appears to be drinking from a bottle");
+    for (const text of ["Object:Bottle #01", "Hand:Right", "For:4s", "Also holding a bottle"])
+      await expect(doing).toContainText(text);
+    await doing.getByText("Why").click();
+    await expect(doing.getByTestId("signs").locator("li")).toHaveText([
+      /Seen: The bottle was raised to the mouth/,
+      /Could not tell: The bottle tilted/,
+    ]);
+    await expect(doing).toContainText("1 of 1 sign seen");
+    await expect(doing).not.toContainText("%");
+    await expect(card(page, 4).getByTestId("doing")).toHaveCount(0);
+
+    // Things followed: who has them, and when they were last really seen.
+    const things = page.getByTestId("thing-card");
+    await expect(things).toHaveCount(2);
+    await expect(things.first()).toContainText("StateHeldWithSam, right handLast seenNow");
+    await expect(things.nth(1)).toContainText("StateOut of sightLast seen3s ago");
+    await expect(page.getByText("Furniture: Sofa #01")).toBeVisible();
+
+    // Recognised late, told in its place, with its reasons.
+    const lines = page.getByTestId("timeline").locator("> li");
+    await expect(lines).toContainText([
+      /14:00:09\s*Sam appears to be drinking/,
+      /14:00:08.*Sam picked up the bottle/,
+      /14:00:06\s*Sam recognised/,
+    ]);
+    await lines.nth(1).getByText("Why (Bottle #01)").click();
+    await expect(lines.nth(1)).toContainText("It moved away from its place");
+    await expect(page.getByTestId("health-actions")).toHaveText("6 ms a frame");
+    // and in the history, under whoever it was
+    await page.getByTestId("session").first().getByRole("button", { name: "Open" }).click();
+    const past = page.getByTestId("session-detail").getByTestId("segment").first();
+    await past.getByText("What they did (1)").click();
+    await expect(past.getByTestId("past-actions")).toContainText(
+      "Appeared to be drinking from a bottle, for 6s · Bottle #01",
+    );
+    // All of it open, on a phone.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width).toBeLessThanOrEqual(390);
+  });
+
   test("the owner can say who someone is, correct it and clear it", async ({ page }) => {
     const backend = await fakeBackend(page, OWNER, household());
     await start(page);
@@ -927,7 +1114,7 @@ test.describe("following people", () => {
     await expect(lines).toHaveText([
       /^14:00:08\s*Person #4 came in through the doorway\s*experimental$/,
       /^14:00:06\s*Sam recognised$/,
-      /^14:00:05\s*Sam started sitting$/,
+      /^14:00:05\s*Sam sat down$/,
       /^14:00:02\s*Sam came into view$/,
       /^14:00:00\s*Monitoring started$/,
     ]);
@@ -1202,7 +1389,7 @@ test.describe("following people", () => {
     await expect(unverified).toHaveText("#12 not counted yet");
     await expect(unverified).toHaveCSS("border-top-style", "dotted");
     await expect(overlay.locator("[data-category=people]:not([data-track])")).toHaveCount(0);
-    await page.getByLabel("Show confidence").check();
+    await page.getByLabel("Confidence and diagnostics").check();
     await expect(overlay.locator("[data-track='7']")).toHaveText(
       "#7 · Sam · Sitting 12m 34s · sure 80% · 91%",
     );

@@ -14,6 +14,7 @@ import {
   trackColour,
 } from "@/lib/human";
 import type { Observation, TrackedPerson } from "@/lib/scene";
+import { DoingNow } from "./doing";
 import { AssignIdentity, ConfirmLikely } from "./identity";
 
 /** Whether what is on screen is happening now, and if not, why. */
@@ -102,6 +103,7 @@ function PersonCard({
       </div>
       <p className="mt-1 text-sm">{postureFor(track.posture)}</p>
       <p className="text-sm text-muted">Observed for {formatDuration(track.observed_seconds)}</p>
+      <DoingNow actions={track.actions ?? []} />
       {totals && (
         <ul className="mt-1 text-sm text-muted" aria-label="Today">
           {postureTimes(totals.seconds)

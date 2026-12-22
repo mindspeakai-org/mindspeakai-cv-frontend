@@ -3,8 +3,10 @@
 import { useState } from "react";
 import { ErrorNote } from "@/components/ui";
 import { RequestFailed, useMonitorSession } from "@/lib/api";
+import { thingName } from "@/lib/actions";
 import { describeEvent, formatEventTime, isExperimental, timeline, trackColour } from "@/lib/human";
 import type { MonitorEvent, Observation } from "@/lib/scene";
+import { Signs } from "./doing";
 
 const SHOWN = 30;
 
@@ -89,6 +91,14 @@ export function EventList({
                   <span className="ml-1.5 rounded-sm border border-line px-1 text-xs text-muted">
                     experimental
                   </span>
+                )}
+                {event.detail.signs && event.detail.signs.length > 0 && (
+                  <details className="text-muted">
+                    <summary className="cursor-pointer text-xs">
+                      Why{event.detail.object && ` (${thingName(event.detail.object)})`}
+                    </summary>
+                    <Signs signs={event.detail.signs} quality={event.detail.quality} />
+                  </details>
                 )}
               </span>
             </li>
