@@ -89,7 +89,12 @@ async function fakeBackend(page: Page, me: object = OWNER, human?: Human): Promi
     const answer = human?.api(request.method(), path, query, body);
     if (answer?.status === 204) return route.fulfill({ status: 204, headers });
     if (answer) return route.fulfill({ status: answer.status, json: answer.json, headers });
-    const json = path === "/me" ? me : path === "/monitor" ? STATUS : [];
+    const usual: Record<string, unknown> = {
+      "/me": me,
+      "/monitor": STATUS,
+      "/monitor/presence": null,
+    };
+    const json = path in usual ? usual[path] : [];
     return route.fulfill({ json, headers });
   });
   await page.routeWebSocket(/\/monitor\?/, (socket) => {
@@ -308,8 +313,13 @@ test.describe("with the camera allowed", () => {
 test("watches a video file like a camera, on the video's clock", async ({ page }) => {
   const backend = await fakeBackend(page);
   await page.goto("/monitor");
-  await page.getByLabel("Watch").selectOption("A video file");
-  await expect(page.getByRole("button", { name: "Start monitoring" })).toBeDisabled();
+  // Chosen before the page is ready, the choice is lost: choose again until it holds
+  await expect(async () => {
+    await page.getByLabel("Watch").selectOption("A video file");
+    await expect(page.getByRole("button", { name: "Start monitoring" })).toBeDisabled({
+      timeout: 1000,
+    });
+  }).toPass();
   await page.getByLabel("Video", { exact: true }).setInputFiles("e2e/fixtures/test-pattern.webm");
   await page.getByRole("button", { name: "Start monitoring" }).click();
   await expect(page.getByTestId("count-pets")).toHaveText("1");
@@ -675,11 +685,82 @@ function household(): Human & {
   return scenario;
 }
 
+const visit = (person_id: number, name: string, more: object) => ({
+  person_id,
+  name,
+  arrived: T0,
+  last_seen: T0 + 65_000,
+  at_start: false,
+  ended: null,
+  seconds: 65,
+  visits: 1,
+  posture: null,
+  likely: false,
+  ...more,
+});
+
 const card = (page: Page, track: number) =>
   page.locator(`[data-testid=person-card][data-track="${track}"]`);
 
 test.describe("following people", () => {
   test.use({ permissions: ["camera"], timezoneId: "UTC" });
+
+  test("shows who is present, how surely, and who came and went", async ({ page }) => {
+    const human = household();
+    // Sam is recognised by face; #4 is probably Alex, who was lost track of in a crossing.
+    human.who.set("seg-7", { ...SAM, confidence: 0.93, alike: 0.57, face_seen: T0 } as Who);
+    human.who.set("seg-4", { ...NOBODY, likely: { person_id: 2, name: "Alex", alike: 0.9 } } as Who);
+    const presence = {
+      session_id: SESSION,
+      source: "camera",
+      at: T0 + 65_000,
+      people: [
+        visit(2, "Alex", { ended: "unsure", likely: true, last_seen: T0 + 30_000 }),
+        visit(1, "Sam", { visits: 2, posture: { state: "sitting", since: T0, seconds: 20 } }),
+      ],
+      movements: [
+        { kind: "arrived", person_id: 1, name: "Sam", at: T0 - 90_000, at_start: true },
+        { kind: "left", person_id: 1, name: "Sam", at: T0 - 60_000, at_start: false },
+        { kind: "arrived", person_id: 1, name: "Sam", at: T0, at_start: false },
+      ],
+      unidentified: 1,
+    };
+    const api = human.api;
+    human.api = (method, path, query, body) =>
+      path === "/monitor/presence"
+        ? { status: 200, json: presence }
+        : api(method, path, query, body);
+    const backend = await fakeBackend(page, OWNER, human);
+    await start(page);
+
+    const overlay = page.getByTestId("overlay");
+    await expect(overlay.locator("[data-track='7']")).toHaveText("#7 · Sam 93% · Sitting 12m 34s");
+    await expect(overlay.locator("[data-track='4']")).toHaveText(
+      "#4 · probably Alex · Standing 18s",
+    );
+    await expect(card(page, 7)).toContainText("Recognised by face, 93% sure");
+
+    const people = page.getByTestId("presence").getByRole("listitem");
+    await expect(people.nth(0)).toHaveText(/SamSitting for 20sIn the room for 1m 5s, visit 2/);
+    await expect(people.nth(1)).toHaveText(/AlexProbably hereLast identified at 14:00:30/);
+    await expect(page.getByText("And 1 person who isn't identified.")).toBeVisible();
+    await expect(page.getByTestId("movements").getByRole("listitem")).toHaveText([
+      "14:00:00Sam arrived",
+      "13:59:00Sam left",
+      "13:58:30Sam was here when watching began",
+    ]);
+
+    // The owner can agree without waiting for a face.
+    await card(page, 4).getByRole("button", { name: "Yes, this is Alex" }).click();
+    await expect(card(page, 4)).toContainText("Assigned by you");
+    expect(backend.requests.findLast((request) => request.method === "PUT")).toMatchObject({
+      path: "/monitor/segments/seg-4/person",
+      body: { person_id: 2 },
+    });
+
+    await page.getByRole("button", { name: "Stop" }).click();
+    await expect(page.getByTestId("presence")).toHaveCount(0); // nobody is known to be here now
+  });
 
   test("each person keeps a colour and a label, lined up with the picture", async ({ page }) => {
     const backend = await fakeBackend(page, OWNER, household());
@@ -1034,7 +1115,145 @@ test.describe("following people", () => {
     await page.getByTestId("session").nth(1).getByRole("button", { name: "Open" }).click();
     await expect(page.getByTestId("segment")).toBeVisible();
     await page.locator("summary", { hasText: "Doorway" }).click();
+    await page.locator("summary", { hasText: "Validation details" }).click();
+    await expect(page.getByTestId("validation-people")).toBeVisible();
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width).toBeLessThanOrEqual(390);
+  });
+
+  test("health says which detector runs, and why a model can't", async ({ page }) => {
+    const status = {
+      detector: { model: "dfine_n", input_size: 512, loaded: true },
+      human: {
+        pose: "unavailable",
+        faces: "loaded",
+        problems: { pose: "libGLESv2.so.2 is missing. Install it: sudo apt install libgles2" },
+        posture: "learned",
+      },
+      watching: null,
+    };
+    await fakeBackend(page, OWNER, {
+      api: (_method, path) => (path === "/monitor" ? { status: 200, json: status } : undefined),
+      observe: () => ({}),
+    });
+    await start(page);
+    await expect(page.getByTestId("health-detector")).toHaveText("D-FINE-n, 512 px");
+    await expect(page.getByTestId("health-postures")).toHaveText("Rules, then learned model");
+    await expect(page.getByTestId("health-body-pose")).toHaveText("Not available");
+    await expect(page.getByTestId("health-problems")).toHaveText(
+      "Body pose: libGLESv2.so.2 is missing. Install it: sudo apt install libgles2",
+    );
+  });
+
+  test("validation: pace, how sure postures are, uncounted boxes, what the tracker did", async ({
+    page,
+  }) => {
+    const home = household();
+    let coat = true; // a coat on the door, followed but never shown to be a person
+    const human: Human = {
+      api: home.api,
+      observe(frame) {
+        const seen = home.observe(frame) as { tracks: { track_id: number }[] };
+        const tracks = seen.tracks.map((track) =>
+          track.track_id === 7
+            ? {
+                ...track,
+                posture: { state: "sitting", since: T0, seconds: 754, confidence: 0.8 },
+                verified_by: "detected",
+                speed: 0.02,
+                pose: { available: true, age: 0.4 },
+              }
+            : track.track_id === 4
+              ? {
+                  ...track,
+                  posture: {
+                    state: "unknown",
+                    since: null,
+                    seconds: 0,
+                    confidence: null,
+                    reason: "legs_hidden",
+                  },
+                  verified_by: "moved",
+                  speed: 0.31,
+                }
+              : track,
+        );
+        const candidates = coat
+          ? [
+              {
+                track_id: 12,
+                observed: true,
+                bbox: [0, 0, Math.round(0.08 * frame.width), Math.round(0.6 * frame.height)],
+                confidence: 0.66,
+                seconds: 2.5,
+                mean_confidence: 0.55,
+                face_looked: true,
+              },
+            ]
+          : [];
+        return { ...seen, tracks, candidates };
+      },
+    };
+    await fakeBackend(page, OWNER, human);
+    await start(page);
+    // The coat is drawn grey and dotted, saying it isn't counted, and not as a person
+    const overlay = page.getByTestId("overlay");
+    const unverified = overlay.locator("[data-category=candidate][data-track='12']");
+    await expect(unverified).toHaveText("#12 not counted yet");
+    await expect(unverified).toHaveCSS("border-top-style", "dotted");
+    await expect(overlay.locator("[data-category=people]:not([data-track])")).toHaveCount(0);
+    await page.getByLabel("Show confidence").check();
+    await expect(overlay.locator("[data-track='7']")).toHaveText(
+      "#7 · Sam · Sitting 12m 34s · sure 80% · 91%",
+    );
+    await page.getByLabel("Uncounted boxes").uncheck();
+    await expect(unverified).toHaveCount(0);
+
+    const panel = page.getByTestId("validation");
+    await panel.locator("summary").click();
+    await expect(page.getByTestId("validation-rate")).toHaveText(/^\d+\.\d$/);
+    await expect(page.getByTestId("validation-median")).toHaveText(/^\d+ ms$/);
+    await expect(page.getByTestId("validation-p95")).toHaveText(/^\d+ ms$/);
+    await expect(page.getByTestId("validation-inference")).toHaveText("52 ms");
+    await expect(page.getByTestId("validation-counted")).toHaveText("3");
+    await expect(page.getByTestId("validation-candidates")).toHaveText("1");
+    const people = page.getByTestId("validation-people");
+    await expect(people.locator("[data-track='7']")).toContainText("sure 80%");
+    await expect(people.locator("[data-track='7']")).toContainText("detected steadily");
+    await expect(people.locator("[data-track='7']")).toContainText("read 0.4 s ago");
+    await expect(people.locator("[data-track='7'] td").nth(4)).toHaveText("91%");
+    await expect(people.locator("[data-track='4']")).toContainText("unclear: legs hidden");
+    await expect(people.locator("[data-track='4']")).toContainText("0.31 heights/s");
+    await expect(people.locator("[data-track='9']")).toContainText("(out of sight)");
+    await expect(panel).toContainText(
+      "#12 not counted yet: seen for 2.5 s, detected 55% sure on average, without moving or " +
+        "changing, no face seen.",
+    );
+
+    const notes = page.getByTestId("validation-notes");
+    await expect(notes).toContainText("#7 followed: it was detected confidently");
+    await expect(notes).toContainText("#12 not yet shown to be a person, so not counted");
+    coat = false;
+    await expect(notes).toContainText("#12 dropped: never shown to be a person");
+    await expect(page.getByTestId("validation-candidates")).toHaveText("0");
+
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      panel.getByRole("button", { name: "Download log" }).click(),
+    ]);
+    const log = JSON.parse(
+      await new Promise<string>((done, fail) =>
+        download.createReadStream().then((stream) => {
+          let text = "";
+          stream.on("data", (chunk) => (text += chunk));
+          stream.on("end", () => done(text));
+          stream.on("error", fail);
+        }, fail),
+      ),
+    );
+    expect(log.source).toBe("camera");
+    expect(log.answers).toBeGreaterThan(3);
+    expect(log.notes.map((note: { kind: string }) => note.kind)).toContain("dropped");
+    expect(JSON.stringify(log)).not.toContain("bbox"); // numbers and notes, never pictures
   });
 });
