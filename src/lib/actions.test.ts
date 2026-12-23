@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  QUALITY_WORDS,
   describeDone,
   doingTitle,
   doingWords,
   isFaint,
+  kindName,
   lastSeen,
+  leftOpen,
   signsSeen,
   sortThings,
+  sourceWords,
   thingName,
   thingState,
 } from "./actions.ts";
@@ -60,12 +64,55 @@ test("what can't be known from looking is said to appear so", () => {
   assert.equal(doingWords(drinking), "appears to be drinking from a bottle");
   assert.equal(doingWords({ ...drinking, quality: "weak" }), "may be drinking from a bottle");
   assert.equal(doingTitle(drinking, "past"), "Appeared to be drinking from a bottle");
-  for (const kind of ["using_phone", "reading", "using_laptop"] as ActionKind[])
+  for (const kind of ["using_phone", "reading", "using_laptop", "eating", "combing_hair"] as ActionKind[])
     assert.match(doingWords({ kind, category: null, quality: "strong" }), /^appears to be /);
   assert.equal(
     doingWords({ kind: "phone_at_ear", category: "phone", quality: "strong" }),
     "holding a phone near the ear", // not "talking on the phone"
   );
+});
+
+test("how well it is supported decides how it is put", () => {
+  const drinking = { kind: "drinking", category: null } as const;
+  // Nothing seen at the mouth: it isn't said what they drink from
+  assert.equal(doingTitle({ ...drinking, quality: "strong" }), "Appears to be drinking");
+  assert.equal(doingTitle({ ...drinking, quality: "fair" }), "Possibly drinking");
+  assert.equal(doingTitle({ ...drinking, quality: "weak" }), "May be drinking");
+  assert.equal(doingTitle({ ...drinking, quality: "fair" }, "past"), "Possibly drinking");
+  assert.equal(
+    describeEvent(event("drinking_started", { quality: "fair" })),
+    "Rahul is possibly drinking",
+  );
+  assert.deepEqual(Object.values(QUALITY_WORDS), ["Strongly supported", "Possible", "Uncertain"]);
+});
+
+test("what can't be told apart is described, and not guessed", () => {
+  const at = { category: null, quality: "fair" } as const;
+  assert.equal(doingTitle({ kind: "hand_at_mouth", ...at }), "A hand at the mouth");
+  assert.match(leftOpen("hand_at_mouth")!, /can't tell which/);
+  assert.equal(describeEvent(event("hand_at_mouth")), "Rahul brought a hand to the mouth");
+  assert.equal(doingTitle({ kind: "hand_at_ear", ...at }), "A hand at the ear");
+  assert.equal(describeEvent(event("hand_at_ear")), "Rahul held a hand at the ear");
+  assert.equal(leftOpen("drinking"), null);
+});
+
+test("an activity taught at home goes by its own name", () => {
+  const taught = { kind: "custom", category: "Watering plants", quality: "fair" } as const;
+  assert.equal(doingTitle(taught), "Possibly doing “Watering plants”");
+  assert.equal(
+    describeEvent(event("custom", { category: "Watering plants", quality: "fair" })),
+    "Rahul is possibly doing “Watering plants”",
+  );
+});
+
+test("which kinds of evidence it was recognised from", () => {
+  assert.equal(sourceWords("rules"), "Recognised from the things and hands seen.");
+  assert.equal(
+    sourceWords("rules+movement+video"),
+    "Recognised from the things and hands seen, how they move and what the pictures look like.",
+  );
+  assert.equal(kindName("combing_hair"), "Combing hair");
+  assert.equal(kindName("smoking"), "Smoking");
 });
 
 test("the timeline tells a drink from start to finish, in the order it happened", () => {
@@ -107,7 +154,7 @@ test("few signs make a careful sentence", () => {
   );
   assert.equal(
     describeEvent(event("using_phone", { category: "phone", quality: "fair" })),
-    "Rahul appears to be using a phone",
+    "Rahul is possibly using a phone",
   );
   assert.equal(describeDone(event("room_empty"), "Rahul"), null);
 });

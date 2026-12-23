@@ -37,14 +37,21 @@ type Backend = {
   times: number[]; // each frame's timestamp_ms
   urls: string[];
   statuses: string[];
-  options: { skeleton: boolean }[];
+  options: Options[];
   connections: number;
   sockets: WebSocketRoute[];
   requests: { method: string; path: string; query: URLSearchParams; body: unknown }[];
 };
 
+/** What the page asks for, all of it each time. */
+type Options = {
+  skeleton: boolean;
+  diagnosis: boolean;
+  paths: { objects: boolean; closer: boolean; movement: boolean; video: boolean };
+};
+
 /** A frame's size and time, for a backend that follows people to place them and date things. */
-type Frame = { id: number; width: number; height: number; time: number; skeleton: boolean };
+type Frame = { id: number; width: number; height: number; time: number } & Options;
 
 /** What a backend that follows people adds: to each observation, and over HTTP. */
 type Human = {
@@ -93,6 +100,7 @@ async function fakeBackend(page: Page, me: object = OWNER, human?: Human): Promi
       "/me": me,
       "/monitor": STATUS,
       "/monitor/presence": null,
+      "/activity-models": { active_version: "none", problem: null, versions: [] },
     };
     const json = path in usual ? usual[path] : [];
     return route.fulfill({ json, headers });
@@ -103,14 +111,14 @@ async function fakeBackend(page: Page, me: object = OWNER, human?: Human): Promi
     backend.urls.push(socket.url());
     const source = new URL(socket.url()).searchParams.get("source");
     let frameId = 0;
-    let skeleton = false;
+    let asked: Options;
     socket.onMessage((message) => {
       if (typeof message === "string") {
         const { camera_status, options } = JSON.parse(message);
         if (options) {
           backend.options.push(options);
-          skeleton = options.skeleton;
-          socket.send(JSON.stringify({ type: "options", skeleton }));
+          asked = options;
+          socket.send(JSON.stringify({ type: "options", ...options }));
           return;
         }
         backend.statuses.push(camera_status);
@@ -127,7 +135,7 @@ async function fakeBackend(page: Page, me: object = OWNER, human?: Human): Promi
           bbox: [x1 * width, y1 * height, x2 * width, y2 * height].map(Math.round),
           confidence: 0.87,
         }));
-      const frame = { id: frameId++, width, height, time: message.readDoubleLE(0), skeleton };
+      const frame = { id: frameId++, width, height, time: message.readDoubleLE(0), ...asked };
       socket.send(
         JSON.stringify({
           type: "observation",
@@ -786,6 +794,75 @@ function drinking(): Human {
   };
 }
 
+/** Sam drinking from something nobody can see, and a hand at the mouth of whoever is on the right. */
+function unseen(): Human {
+  const usual = household();
+  const signs = [
+    ["In the pictures it looks like drinking", true],
+    ["The right hand is at the mouth: 2.9 s so far", true],
+    ["What is in the hand is seen", null],
+  ];
+  const doing = {
+    object: null, category: null, hand: "right", quality: "fair", signs, source: "movement+video",
+  };
+  const nothing = { rules: null, movement: null, video: null, watching: false, missing: [] };
+  const made: Record<number, object> = {
+    4: { ...nothing, watching: true },
+    7: {
+      rules: null,
+      movement: { kind: "hand_to_mouth", share: 0.41, hand: "right", seen: 0.9 },
+      video: {
+        kind: "drinking", share: 0.62, sure: true, age: 0.4, seconds: 3,
+        top: [["drinking shots", 0.31], ["eating cake", 0.12]],
+      },
+      watching: true,
+      missing: ["Nothing is seen in a hand"],
+    },
+    9: nothing,
+  };
+  return {
+    api: usual.api,
+    observe(frame) {
+      const seen = usual.observe(frame) as {
+        tracks: { track_id: number }[];
+        events: object[];
+        metrics: object;
+      };
+      const now = { since: frame.time - 3000, seconds: 3.1 };
+      const doings: Record<number, object[]> = {
+        4: [{ id: "b1", kind: "hand_at_mouth", ...doing, ...now }],
+        7: frame.paths.video ? [{ id: "a1", kind: "drinking", ...doing, ...now }] : [],
+      };
+      return {
+        ...seen,
+        tracks: seen.tracks.map((track) => ({
+          ...track,
+          actions: doings[track.track_id] ?? [],
+          last_action:
+            track.track_id === 7
+              ? {
+                  kind: "combing_hair", category: null, quality: "strong",
+                  seconds: 6.2, ended_at: T0 + 5000,
+                }
+              : null,
+          ...(frame.diagnosis && { paths: made[track.track_id] }),
+        })),
+        events: [
+          ...seen.events,
+          ...(frame.id === 0
+            ? [
+                event("d1", "drinking_started", 9000, {
+                  track_id: 7, person_id: 1, name: "Sam", detail: { quality: "fair", signs },
+                }),
+              ]
+            : []),
+        ],
+        metrics: { ...seen.metrics, interaction_ms: 6.1, movement_ms: 1.4, video_model_ms: 9.2 },
+      };
+    },
+  };
+}
+
 const visit = (person_id: number, name: string, more: object) => ({
   person_id,
   name,
@@ -914,13 +991,14 @@ test.describe("following people", () => {
     const backend = await fakeBackend(page, OWNER, household());
     await start(page);
     // Asked for on connecting, and the backend's answer is not taken for a frame's.
-    await expect.poll(() => backend.options).toEqual([{ skeleton: false }]);
+    const asked = () => backend.options.map(({ skeleton }) => skeleton);
+    await expect.poll(asked).toEqual([false]);
     await expect(page.getByTestId("overlay").locator("[data-track='7']")).toBeVisible();
     await expect(page.locator("[data-skeleton]")).toHaveCount(0);
     expect(backend.statuses).toEqual([]);
 
     await page.getByLabel("Skeletons").check();
-    await expect.poll(() => backend.options).toEqual([{ skeleton: false }, { skeleton: true }]);
+    await expect.poll(asked).toEqual([false, true]);
     const skeleton = page.locator("[data-skeleton='7']");
     await expect(skeleton).toBeVisible();
     await expect(skeleton.locator("line")).toHaveCount(16);
@@ -935,11 +1013,7 @@ test.describe("following people", () => {
     await expect.poll(() => backend.frames).toBeGreaterThan(frames + 3);
 
     await page.getByLabel("Skeletons").uncheck();
-    await expect.poll(() => backend.options).toEqual([
-      { skeleton: false },
-      { skeleton: true },
-      { skeleton: false },
-    ]);
+    await expect.poll(asked).toEqual([false, true, false]);
     await expect(page.locator("[data-skeleton]")).toHaveCount(0);
   });
 
@@ -1019,7 +1093,7 @@ test.describe("following people", () => {
 
     // Each part can be left out.
     await expect(overlay.locator("[data-hand]")).toHaveCount(0);
-    await page.getByLabel("Hands").check();
+    await page.getByLabel("Hands", { exact: true }).check();
     await expect(overlay.locator("[data-hand='7 right'] circle")).toHaveCount(21);
     await page.getByLabel("Relationships").uncheck();
     await expect(overlay.locator("[data-link]")).toHaveCount(0);
@@ -1032,7 +1106,13 @@ test.describe("following people", () => {
     const doing = card(page, 7).getByTestId("doing");
     await expect(card(page, 7)).toContainText("Sitting for 12m 34s");
     await expect(doing).toContainText("Appears to be drinking from a bottle");
-    for (const text of ["Object:Bottle #01", "Hand:Right", "For:4s", "Also holding a bottle"])
+    for (const text of [
+      "Object:Bottle #01",
+      "Hand:Right",
+      "For:4s",
+      "Evidence:Strongly supported",
+      "Also holding a bottle",
+    ])
       await expect(doing).toContainText(text);
     await doing.getByText("Why").click();
     await expect(doing.getByTestId("signs").locator("li")).toHaveText([
@@ -1041,7 +1121,7 @@ test.describe("following people", () => {
     ]);
     await expect(doing).toContainText("1 of 1 sign seen");
     await expect(doing).not.toContainText("%");
-    await expect(card(page, 4).getByTestId("doing")).toHaveCount(0);
+    await expect(card(page, 4).getByTestId("doing")).toHaveCount(0); // not known to do anything
 
     // Things followed: who has them, and when they were last really seen.
     const things = page.getByTestId("thing-card");
@@ -1071,6 +1151,91 @@ test.describe("following people", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width).toBeLessThanOrEqual(390);
+  });
+
+  test("an activity is told from how it looks when the thing in the hand isn't seen", async ({
+    page,
+  }) => {
+    await fakeBackend(page, OWNER, unseen());
+    await start(page);
+    await expect(
+      page.getByTestId("overlay").locator("[data-track='7'] > span > span").nth(1),
+    ).toHaveText("possibly drinking 3s");
+    const sam = card(page, 7);
+    const doing = sam.getByTestId("doing");
+    await expect(sam).toContainText("Sitting for 12m 34s");
+    await expect(doing.locator("p").first()).toHaveText("Possibly drinking");
+    for (const text of ["Object:None seen", "Hand:Right", "For:3s", "Evidence:Possible"])
+      await expect(doing).toContainText(text);
+    await doing.getByText("Why").click();
+    await expect(doing).toContainText(
+      "Possible: 2 of 2 signs seen. Recognised from how they move and what the pictures look like.",
+    );
+    await expect(sam.getByTestId("last-action")).toHaveText(
+      "Before: appeared to be combing or brushing their hair for 6s, until 14:00:05",
+    );
+    // What can't be told apart is described
+    const other = card(page, 4).getByTestId("doing");
+    await expect(other).toContainText("A hand at the mouth");
+    await expect(other).toContainText("it can't tell which");
+    await expect(card(page, 9).getByTestId("doing-nothing")).toHaveText("No activity recognised");
+    await expect(page.getByTestId("timeline").locator("[data-kind=drinking_started]")).toContainText(
+      "Sam is possibly drinking",
+    );
+  });
+
+  test("the ways of recognising can be compared, and switched off one by one", async ({ page }) => {
+    const backend = await fakeBackend(page, OWNER, unseen());
+    await start(page);
+    const latest = () => backend.options.at(-1)!;
+    const all = { objects: true, closer: true, movement: true, video: true };
+    expect(backend.options).toEqual([{ skeleton: false, diagnosis: false, paths: all }]);
+    const panel = page.getByTestId("ways");
+    await expect(panel.getByTestId("made")).toHaveCount(0);
+
+    // Asked for only while it is looked at
+    await panel.locator("summary").click();
+    await expect.poll(latest).toEqual({ skeleton: false, diagnosis: true, paths: all });
+    const sam = panel.locator("[data-testid=made][data-track='7']");
+    for (const text of [
+      "Things and handsNothing",
+      "MovementHand to the mouth 0.41 · right hand",
+      "Video modelDrinking 0.62 · 3.0 s of pictures, the last 0.4 s ago",
+      "Looks most like: drinking shots 0.31, eating cake 0.12",
+      "TogetherPossibly drinking · possible",
+      "MissingNothing is seen in a hand.",
+    ])
+      await expect(sam).toContainText(text);
+    await expect(panel.locator("[data-track='4']")).toContainText("TogetherA hand at the mouth");
+    await expect(panel.locator("[data-track='9']")).toContainText("TogetherUnknown");
+    await expect(panel.getByTestId("way-state-video")).toHaveText("9.2 ms a picture, beside the frames");
+    await expect(page.getByTestId("health-video-model")).toHaveText("9 ms a picture");
+    await expect(panel.getByTestId("taught")).toContainText("none switched on");
+    await expect(panel).toContainText("No model here was taught what brushing teeth looks like");
+
+    await panel.getByLabel("Video model").uncheck();
+    await expect.poll(latest).toEqual({
+      skeleton: false,
+      diagnosis: true,
+      paths: { ...all, video: false },
+    });
+    await expect(sam).toContainText("Video modelOff");
+    await expect(sam).toContainText("TogetherUnknown");
+    await expect(panel.getByTestId("way-state-video")).toHaveText("Off");
+    // Nothing is looked at closer if things aren't looked for
+    await panel.getByLabel("Things and hands").uncheck();
+    await expect(panel.getByLabel("Closer look")).toBeDisabled();
+
+    // What was chosen is asked for again after the connection was lost
+    await backend.sockets.at(-1)!.close({ code: 1006 });
+    await expect.poll(() => backend.connections).toBe(2);
+    await expect.poll(latest).toEqual({
+      skeleton: false,
+      diagnosis: true,
+      paths: { ...all, objects: false, video: false },
+    });
+    await panel.locator("summary").click();
+    await expect.poll(() => latest().diagnosis).toBe(false);
   });
 
   test("the owner can say who someone is, correct it and clear it", async ({ page }) => {
@@ -1304,6 +1469,8 @@ test.describe("following people", () => {
     await page.locator("summary", { hasText: "Doorway" }).click();
     await page.locator("summary", { hasText: "Validation details" }).click();
     await expect(page.getByTestId("validation-people")).toBeVisible();
+    await page.locator("summary", { hasText: "How activities are recognised" }).click();
+    await expect(page.getByLabel("Video model")).toBeVisible();
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width).toBeLessThanOrEqual(390);
   });
@@ -1314,7 +1481,11 @@ test.describe("following people", () => {
       human: {
         pose: "unavailable",
         faces: "loaded",
-        problems: { pose: "libGLESv2.so.2 is missing. Install it: sudo apt install libgles2" },
+        video: "unavailable",
+        problems: {
+          pose: "libGLESv2.so.2 is missing. Install it: sudo apt install libgles2",
+          video: "movinet_a0 isn't downloaded",
+        },
         posture: "learned",
       },
       watching: null,
@@ -1327,8 +1498,14 @@ test.describe("following people", () => {
     await expect(page.getByTestId("health-detector")).toHaveText("D-FINE-n, 512 px");
     await expect(page.getByTestId("health-postures")).toHaveText("Rules, then learned model");
     await expect(page.getByTestId("health-body-pose")).toHaveText("Not available");
-    await expect(page.getByTestId("health-problems")).toHaveText(
+    await expect(page.getByTestId("health-problems").locator("li")).toHaveText([
       "Body pose: libGLESv2.so.2 is missing. Install it: sudo apt install libgles2",
+      "Video model: movinet_a0 isn't downloaded",
+    ]);
+    await expect(page.getByTestId("health-video-model")).toHaveText("Not available");
+    await page.getByTestId("ways").locator("summary").click();
+    await expect(page.getByTestId("way-state-video")).toHaveText(
+      "Not available: movinet_a0 isn't downloaded",
     );
   });
 

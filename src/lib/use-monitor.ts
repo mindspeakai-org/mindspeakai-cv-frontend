@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { monitorUrl } from "./api";
 import {
   CLOSED,
+  Costs,
   NO_COSTS,
   Recent,
   readObservation,
@@ -10,7 +11,9 @@ import {
   type MonitorEvent,
   type MonitorMessage,
   type Observation,
+  type Options,
   type PartCosts,
+  type Paths,
 } from "./scene";
 import { AnswerRate, KEPT_NOTES, trackingNotes, type TrackingNote } from "./validation";
 
@@ -38,6 +41,8 @@ export type MonitorOptions = {
   cameraId: string;
   source: Observation["source"];
   skeleton: boolean; // ask for body points, which make each answer larger
+  diagnosis: boolean; // and for what each way of recognising makes of people
+  paths: Paths; // the ways to use; keep the same object until one is switched
 };
 
 /**
@@ -57,6 +62,8 @@ export function useMonitor({
   cameraId,
   source,
   skeleton,
+  diagnosis,
+  paths,
 }: MonitorOptions) {
   const [observation, setObservation] = useState<Observation | null>(null);
   const [connection, setConnection] = useState<Connection>("off");
@@ -74,7 +81,7 @@ export function useMonitor({
   const socketRef = useRef<WebSocket | null>(null);
   const sendFrame = useRef<() => void>(() => {});
   const status = useRef<CameraStatus>("active");
-  const wantSkeleton = useRef(skeleton);
+  const wanted = useRef<Options>({ skeleton, diagnosis, paths });
 
   useEffect(() => {
     if (!running) return;
@@ -91,12 +98,7 @@ export function useMonitor({
     const answers = new AnswerRate();
     let answered = 0;
     let previous: Observation | null = null;
-    const parts = {
-      tracking_ms: new Recent(),
-      pose_ms: new Recent(),
-      face_ms: new Recent(),
-      interaction_ms: new Recent(),
-    };
+    const spent = new Costs();
     const canvas = document.createElement("canvas");
 
     async function send() {
@@ -137,7 +139,7 @@ export function useMonitor({
         setError(null);
         setConnection("live");
         if (status.current !== "active") socket.send(JSON.stringify({ camera_status: status.current }));
-        socket.send(JSON.stringify({ options: { skeleton: wantSkeleton.current } }));
+        socket.send(JSON.stringify({ options: wanted.current }));
         void send();
       };
       socket.onmessage = (event) => {
@@ -162,16 +164,7 @@ export function useMonitor({
         if (previous?.session_id !== seen.session_id) setNotes(changes);
         else if (changes.length > 0) setNotes((now) => [...now, ...changes].slice(-KEPT_NOTES));
         previous = seen;
-        for (const [name, recent] of Object.entries(parts)) {
-          const ms = seen.metrics[name as keyof PartCosts];
-          if (ms !== undefined) recent.add(ms);
-        }
-        setCosts({
-          tracking_ms: parts.tracking_ms.mean(),
-          pose_ms: parts.pose_ms.mean(),
-          face_ms: parts.face_ms.mean(),
-          interaction_ms: parts.interaction_ms.mean(),
-        });
+        setCosts(spent.add(seen.metrics));
         if (seen.session_id) {
           const id = seen.session_id;
           setSession((now) => (now?.id === id ? now : { id, source: seen.source }));
@@ -238,14 +231,15 @@ export function useMonitor({
     if (now === "active") sendFrame.current();
   }, [now]);
 
-  // Asking for skeletons, or no longer, takes effect from the next answer.
+  // Asking for more, or less, takes effect from the next answer.
   useEffect(() => {
-    if (wantSkeleton.current === skeleton) return;
-    wantSkeleton.current = skeleton;
+    const now = wanted.current;
+    if (now.skeleton === skeleton && now.diagnosis === diagnosis && now.paths === paths) return;
+    wanted.current = { skeleton, diagnosis, paths };
     const socket = socketRef.current;
     if (socket?.readyState === WebSocket.OPEN)
-      socket.send(JSON.stringify({ options: { skeleton } }));
-  }, [skeleton]);
+      socket.send(JSON.stringify({ options: wanted.current }));
+  }, [skeleton, diagnosis, paths]);
 
   return {
     observation,

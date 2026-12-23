@@ -1,15 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { ErrorNote } from "@/components/ui";
 import { useLandmarks, videoUrl } from "@/lib/api";
 import { COLORS, drawFrame } from "@/lib/skeleton";
 
-/** Plays a clip with the detected landmarks drawn over it. */
-export function ClipPlayer({ clipId }: { clipId: number }) {
+/** Plays a clip with the detected landmarks drawn over it. `video` tells where it is in it. */
+export function ClipPlayer({
+  clipId,
+  video,
+}: {
+  clipId: number;
+  video: RefObject<HTMLVideoElement | null>;
+}) {
   const { data, error } = useLandmarks(clipId);
   const [showSkeleton, setShowSkeleton] = useState(true);
-  const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -33,7 +38,7 @@ export function ClipPlayer({ clipId }: { clipId: number }) {
       request = player.requestVideoFrameCallback(onFrame);
     });
     return () => player.cancelVideoFrameCallback(request);
-  }, [data]);
+  }, [data, video]);
 
   return (
     <div>

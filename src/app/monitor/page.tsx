@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import type { Doorway } from "@/lib/human";
 import {
+  ALL_PATHS,
   CATEGORIES,
   countLabels,
   type Category,
@@ -31,6 +32,7 @@ import { WhoIsPresent } from "./presence";
 import { RoomOverview } from "./room";
 import { Timeline } from "./timeline";
 import { Validation } from "./validation";
+import { Ways } from "./ways";
 
 const FILE = "file"; // the choice of a video file instead of a camera
 const NAMES: Record<Category, string> = { people: "People", objects: "Objects", pets: "Pets" };
@@ -52,7 +54,12 @@ const TRACK_PARTS: [keyof TrackDrawing, string][] = [
   ["candidates", "Uncounted boxes"],
 ];
 const MODEL_STATES = { loaded: "", unavailable: "Not available", not_loaded: "Not loaded yet" };
-const PARTS: Record<string, string> = { pose: "Body pose", faces: "Faces", hands: "Fingers" };
+const PARTS: Record<string, string> = {
+  pose: "Body pose",
+  faces: "Faces",
+  hands: "Fingers",
+  video: "Video model",
+};
 const POSTURE_READERS = { learned: "Rules, then learned model", rules: "Rules" };
 const DETECTOR_FAMILIES: [string, string][] = [
   ["yolox_", "YOLOX-"],
@@ -77,7 +84,7 @@ const CAMERA_STATES: Record<CameraState, string> = {
 export default function Monitor() {
   return (
     <>
-      <PageTitle hint="Finds people, household objects and pets in view, follows each person and tells whether they sit, stand, walk or lie down, and what they pick up, hold, appear to drink from and put down. Enrolled faces, or you, put names to people; nothing needs training. Frames are analysed in memory on the computer running the demo, and never saved. What happened is kept as history you can correct or delete.">
+      <PageTitle hint="Finds people, household objects and pets in view, follows each person and tells whether they sit, stand, walk or lie down, and what they appear to be doing: picking something up, drinking, eating, combing their hair, waving. Enrolled faces, or you, put names to people; nothing needs training. Frames are analysed in memory on the computer running the demo, and never saved. What happened is kept as history you can correct or delete.">
         Monitor
       </PageTitle>
       <Watcher />
@@ -112,6 +119,8 @@ function Watcher() {
     drawing: false,
     draft: null,
   });
+  const [paths, setPaths] = useState(ALL_PATHS); // ways of recognising what people do
+  const [comparing, setComparing] = useState(false); // and whether what each says is shown
   const video = useRef<HTMLVideoElement>(null);
 
   const fromFile = choice === FILE;
@@ -131,8 +140,10 @@ function Watcher() {
     source: fromFile ? "video" : "camera",
     // Skeletons make each answer larger, so they are only asked for while drawn.
     skeleton: boxes && shown.people && drawing.skeletons,
+    diagnosis: comparing,
+    paths,
   });
-  const { data: status, mutate: refreshStatus } = useMonitorStatus();
+  const { data: status, mutate: refreshStatus } = useMonitorStatus(running);
   const { data: today } = useDaySummary("today", running);
   const { data: session } = useMonitorSession(monitor.session?.id ?? null, running);
   const loaded = monitor.observation !== null;
@@ -350,6 +361,15 @@ function Watcher() {
           segments={session?.segments}
         />
         <ThingsHere observation={seen} />
+        <Ways
+          open={comparing}
+          onOpen={setComparing}
+          paths={paths}
+          onPaths={setPaths}
+          observation={seen}
+          costs={monitor.costs}
+          human={status?.human ?? null}
+        />
         <Validation
           observation={seen}
           source={fromFile ? "video" : "camera"}
@@ -584,6 +604,15 @@ function Health({
     ["Faces", model(human?.faces, cost("face_ms"))],
     // The hand model loads when a hand is first near something, so its state says little
     ["Actions", time(cost("interaction_ms"))],
+    // Likewise, when a hand first comes up. It works beside the frames, which don't wait for it
+    [
+      "Video model",
+      human?.video === "unavailable"
+        ? MODEL_STATES.unavailable
+        : cost("video_model_ms")
+          ? `${Math.round(cost("video_model_ms")!)} ms a picture`
+          : "–",
+    ],
     ["Round trip", roundTrip !== null ? `${Math.round(roundTrip)} ms` : "–"],
     ["Detector", detector ? `${detectorName(detector.model)}, ${detector.input_size} px` : "–"],
     ["Postures", human?.posture ? POSTURE_READERS[human.posture] : "–"],
