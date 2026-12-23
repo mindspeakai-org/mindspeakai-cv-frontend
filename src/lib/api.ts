@@ -37,6 +37,8 @@ export type Clip = {
     hand_coverage: number;
   } | null;
   error: string | null;
+  // The part that shows the activity, from and to in seconds. Null: all of it.
+  interval: [number, number] | null;
   created_at: string;
 };
 export type Summary = { person_id: number; activity_id: number; clips: number; sessions: number };
@@ -93,6 +95,28 @@ export type ModelStatus = {
   styles: { reports: Record<string, StyleReport>; left_out: Record<string, string> } | null;
   out_of_date: boolean;
 };
+/** What the Monitor page can recognise of the activities recorded here, as it was taught once. */
+export type ActivityVersion = {
+  version_id: string;
+  created_at: string;
+  active: boolean;
+  affected_by_deletion: boolean; // a clip it learned from has been deleted since
+  gates: { passed: boolean; checks: { name: string; passed: boolean; detail: string }[] };
+  metrics: {
+    names: string[];
+    clips: Record<string, number>; // tested on, by activity,
+    recognised: Record<string, number>; // and how many of them were recognised
+    backgrounds: number;
+    false_alarms: number;
+    tested_on: Report["tested_on"];
+  };
+};
+export type ActivityModels = {
+  active_version: string; // NO_ACTIVITIES when none is switched on
+  problem: string | null; // why the one that is switched on can't be used
+  versions: ActivityVersion[]; // newest first
+};
+export const NO_ACTIVITIES = "none";
 export type LiveReply = {
   status: "nobody" | "warming_up" | "nothing" | "unsure" | "activity";
   activity: string | null;
@@ -217,9 +241,20 @@ export const addSession = (person_id: number, activity_id: number, copying_id: n
   change<Session>("POST", "/sessions", { person_id, activity_id, copying_id });
 export const reviewClip = (id: number, accepted: boolean) =>
   change<Clip>("PATCH", `/clips/${id}`, { accepted });
+/** Say which part of a clip shows the activity, from and to in seconds. Null: all of it. */
+export const markClip = (id: number, interval: Clip["interval"]) =>
+  change<Clip>("PATCH", `/clips/${id}`, { interval });
 export const deleteClip = (id: number) => change("DELETE", `/clips/${id}`);
 
 export const trainModel = () => change<ModelStatus>("POST", "/model/train");
+
+const activityModel = (id: string) => `/activity-models/${encodeURIComponent(id)}`;
+/** Use a version on the Monitor page, or NO_ACTIVITIES. `anyway`: though it failed its checks. */
+export const switchOnActivities = (id: string, anyway = false) =>
+  change<ActivityModels>("POST", `${activityModel(id)}/activate?force=${anyway}`);
+export const rollBackActivities = () =>
+  change<ActivityModels>("POST", "/activity-models/rollback");
+export const deleteActivities = (id: string) => change("DELETE", activityModel(id));
 
 export async function uploadClip(sessionId: number, video: Blob): Promise<Clip> {
   const form = new FormData();
@@ -262,7 +297,8 @@ export type MonitorStatus = {
     pose: ModelState;
     faces: ModelState;
     hands?: ModelState; // loaded when a hand is first near something
-    problems?: Partial<Record<"pose" | "faces" | "hands", string>>;
+    video?: ModelState; // and this one when a hand first comes up
+    problems?: Partial<Record<"pose" | "faces" | "hands" | "video", string>>;
     posture?: "learned" | "rules"; // the rules alone, or the learned model where they can't tell
   };
 };
@@ -401,7 +437,9 @@ export const useSummary = () => useSWR<Summary[]>("/summary", load);
 /** Checked when asked, not whenever the window is looked at again: it starts a model. */
 export const useDiagnostics = () =>
   useSWR<Diagnostics>("/diagnostics", load, { revalidateOnFocus: false });
-export const useMonitorStatus = () => useSWR<MonitorStatus>("/monitor", load);
+/** Keeps checking while watching: some models load, or fail to, only once they are needed. */
+export const useMonitorStatus = (watching = false) =>
+  useSWR<MonitorStatus>("/monitor", load, { refreshInterval: watching ? 10_000 : 0 });
 export const useMonitorSessions = (source: MonitorSession["source"]) =>
   useSWR<MonitorSession[]>(`/monitor/sessions?source=${source}&limit=50`, load);
 /** Keeps checking while the session is being watched. */
@@ -451,6 +489,8 @@ export const useModel = () =>
   useSWR<ModelStatus>("/model", load, {
     refreshInterval: (model) => (model?.training ? 1000 : 0),
   });
+
+export const useActivityModels = () => useSWR<ActivityModels>("/activity-models", load);
 
 /** Keeps checking while any clip is still being processed. */
 export const useClips = () =>

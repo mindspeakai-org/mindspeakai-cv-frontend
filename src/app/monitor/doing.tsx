@@ -1,17 +1,27 @@
 "use client";
 
 import {
+  NEEDS_THING,
   QUALITY_WORDS,
   doingTitle,
   handWords,
   lastSeen,
+  leftOpen,
   signsSeen,
   sortThings,
+  sourceWords,
   thingName,
   thingState,
 } from "@/lib/actions";
 import { formatDuration, formatEventTime, personName, trackColour } from "@/lib/human";
-import type { Action, Observation, Quality, Sign, TrackedThing } from "@/lib/scene";
+import type {
+  Action,
+  LastAction,
+  Observation,
+  Quality,
+  Sign,
+  TrackedThing,
+} from "@/lib/scene";
 
 const MARKS: [mark: string, words: string, style: string][] = [
   ["✓", "Seen", "text-accent"],
@@ -20,7 +30,15 @@ const MARKS: [mark: string, words: string, style: string][] = [
 ];
 
 /** Why something was recognised: each sign looked for, and whether it was there. */
-export function Signs({ signs, quality }: { signs: Sign[]; quality?: Quality }) {
+export function Signs({
+  signs,
+  quality,
+  source,
+}: {
+  signs: Sign[];
+  quality?: Quality;
+  source?: string;
+}) {
   return (
     <div data-testid="signs">
       <ul className="mt-1 space-y-0.5">
@@ -41,25 +59,53 @@ export function Signs({ signs, quality }: { signs: Sign[]; quality?: Quality }) 
       </ul>
       <p className="mt-1 text-xs text-muted">
         {quality && `${QUALITY_WORDS[quality]}: `}
-        {signsSeen(signs)}. Recognised by rules. This counts what was seen, not how likely it is to
-        be right.
+        {signsSeen(signs)}. {source && `${sourceWords(source)} `}
+        This counts what was seen, not how likely it is to be right.
       </p>
     </div>
   );
 }
 
+/** What someone did last, once it is over, in one line. */
+export function DoneLast({
+  action,
+  source,
+}: {
+  action: LastAction;
+  source: Observation["source"];
+}) {
+  const words = doingTitle(action, "past");
+  return (
+    <p className="mt-1 text-sm text-muted [overflow-wrap:anywhere]" data-testid="last-action">
+      Before: {words.charAt(0).toLowerCase() + words.slice(1)} for{" "}
+      {formatDuration(Math.max(1, action.seconds))}, until{" "}
+      {formatEventTime(action.ended_at, source)}
+    </p>
+  );
+}
+
 /** What someone is doing now, the most telling first, and why it is thought so. */
-export function DoingNow({ actions }: { actions: Action[] }) {
-  if (actions.length === 0) return null;
+export function DoingNow({ actions }: { actions: Action[] | undefined }) {
+  if (!actions) return null; // this backend doesn't recognise any
+  if (actions.length === 0)
+    return (
+      <p className="mt-2 text-sm text-muted" data-testid="doing-nothing">
+        No activity recognised
+      </p>
+    );
   const [first, ...others] = actions;
+  const unseen = NEEDS_THING.includes(first.kind) ? "None seen" : null;
   const rows: [string, string | null][] = [
-    ["Object", first.object && thingName(first.object)],
+    ["Object", first.object ? thingName(first.object) : unseen],
     ["Hand", handWords(first.hand)],
     ["For", first.seconds >= 1 ? formatDuration(first.seconds) : "Just now"],
+    ["Evidence", QUALITY_WORDS[first.quality]],
   ];
+  const open = leftOpen(first.kind);
   return (
     <div className="mt-2 rounded-sm border border-line px-2 py-1.5 text-sm" data-testid="doing">
-      <p className="font-medium">{doingTitle(first)}</p>
+      <p className="font-medium [overflow-wrap:anywhere]">{doingTitle(first)}</p>
+      {open && <p className="text-muted">{open}</p>}
       <dl className="mt-0.5 flex flex-wrap gap-x-4 text-muted">
         {rows
           .filter(([, value]) => value)
@@ -76,7 +122,7 @@ export function DoingNow({ actions }: { actions: Action[] }) {
       {first.signs.length > 0 && (
         <details>
           <summary className="cursor-pointer text-muted">Why</summary>
-          <Signs signs={first.signs} quality={first.quality} />
+          <Signs signs={first.signs} quality={first.quality} source={first.source} />
         </details>
       )}
     </div>

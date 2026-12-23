@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Button, ErrorNote, PageTitle } from "@/components/ui";
+import { ActivitiesInMonitor } from "./activities";
 import { Styles } from "./styles";
 import { trainModel, useActivities, useModel, type Report } from "@/lib/api";
 import {
@@ -53,6 +54,7 @@ export default function Train() {
       {model?.report && <Results report={model.report} />}
       {model?.styles && <Styles styles={model.styles} />}
 
+      <ActivitiesInMonitor training={model?.training ?? false} />
       <PostureModelSection />
     </>
   );

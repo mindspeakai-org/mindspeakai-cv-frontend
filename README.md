@@ -41,10 +41,10 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | People | Add people with consent, enrol their face from several sides, add to it or remove it, see what is remembered of them, delete them and all their data |
 | Activities | Add things to recognise, and background clips |
 | Record | Countdown, record several takes, upload and check each one. Can also record someone copying another person, for testing |
-| Clips | Replay with landmarks, choose which clips to use |
-| Train | Train on the used clips and see how well it does on held-out ones, for activities and personal styles |
+| Clips | Replay with landmarks, choose which clips to use, and mark which part of one shows the activity |
+| Train | Train on the used clips and see how well it does on held-out ones, for activities and personal styles. Switch a taught model on for the Monitor page, off, or back to the one before |
 | Live | Recognise the person, the activity, whose style it is, and when someone is copying another person. Frames are not saved |
-| Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Follows each person, tells their posture and what they pick up, hold, appear to drink from and put down, with the reasons, puts names to them by face or by you, shows who is present and who came and went, and keeps a history and daily totals you can correct or delete. Needs no training. Frames are not saved |
+| Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Follows each person, tells their posture and what they do, such as picking up, holding or appearing to drink, with the reasons and also when the thing itself isn't found. **How activities are recognised** shows what each way of recognising makes of them and switches it on or off. Puts names to them by face or by you, shows who is present and who came and went, and keeps a history and daily totals you can correct or delete. Needs no training. Frames are not saved |
 | Join | Where an invite link leads. Only used on the internet |
 | Pair | Where a phone enters its code. Only used with `./start.sh --phone` |
 
@@ -61,6 +61,8 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | `src/lib/use-monitor.ts`, `src/lib/scene.ts` | Sends frames for monitoring, and the shape of what comes back |
 | `src/lib/actions.ts` | Words for what people do with things, and for those things |
 | `src/lib/human.ts`, `src/app/monitor/` | Words, colours and places for people followed, and the Monitor page's panels |
+| `src/app/monitor/ways.tsx` | **How activities are recognised**: switches, costs, and what each way makes of each person |
+| `src/app/train/activities.tsx` | The versions taught for the Monitor page |
 | `src/components/detection-overlay.tsx` | Draws detected boxes over the picture |
 
 Before committing, run the tests and check both kinds of build:
@@ -75,7 +77,7 @@ PHONE_BUILD=1 NEXT_PUBLIC_API_URL=/api pnpm build
 ```
 
 `pnpm test` checks the logic in `src/lib/` with Node's own test runner. `pnpm test:browser` builds
-the dashboard and drives the Monitor, People and Collect pages in Chromium with a fake camera and a fake backend, in
+the dashboard and drives the Monitor, People, Clips, Train and Collect pages in Chromium with a fake camera and a fake backend, in
 `e2e/`, so it needs neither.
 
 This uses a recent Next.js that differs from older guides; read `AGENTS.md` before changing it.

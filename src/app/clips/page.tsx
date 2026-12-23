@@ -1,11 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { ClipPlayer } from "@/components/clip-player";
 import { Button, ConfirmButton, ErrorNote, Field, inputStyle, PageTitle } from "@/components/ui";
-import { deleteClip, reviewClip, useActivities, useClips, useMe, usePeople, type Clip } from "@/lib/api";
+import {
+  deleteClip,
+  markClip,
+  reviewClip,
+  useActivities,
+  useClips,
+  useMe,
+  usePeople,
+  type Clip,
+} from "@/lib/api";
 
 const STATES = { all: "All clips", used: "Used", unused: "Not used" };
+const SHORTEST = 1.5; // seconds: less of an activity can't be learned from
 
 export default function Clips() {
   const { data: me } = useMe();
@@ -17,6 +27,7 @@ export default function Clips() {
   const [state, setState] = useState<keyof typeof STATES>("all");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const video = useRef<HTMLVideoElement>(null);
 
   const shown = clips?.filter(
     (clip) =>
@@ -127,13 +138,25 @@ export default function Clips() {
 
           {selected && (
             <section className="order-1 lg:order-2" aria-label="Selected clip">
-              {selected.status === "ready" && <ClipPlayer key={selected.id} clipId={selected.id} />}
+              {selected.status === "ready" && (
+                <ClipPlayer key={selected.id} clipId={selected.id} video={video} />
+              )}
               {selected.status === "processing" && (
                 <p className="text-sm text-muted">Finding landmarks in this clip…</p>
               )}
               {selected.status === "failed" && <ErrorNote error={selected.error} />}
 
               {selected.quality && <Quality quality={selected.quality} />}
+
+              {me?.owner && selected.status === "ready" && selected.quality && (
+                <PartUsed
+                  key={`${selected.id} ${selected.interval}`}
+                  clip={selected}
+                  length={selected.quality.duration}
+                  video={video}
+                  onChange={(interval) => act(markClip(selected.id, interval))}
+                />
+              )}
 
               <div className="mt-5 flex flex-wrap gap-3">
                 {me?.owner && selected.status === "ready" && (
@@ -192,5 +215,91 @@ function Quality({ quality }: { quality: NonNullable<Clip["quality"]> }) {
         ))}
       </dl>
     </div>
+  );
+}
+
+/** Which part of a clip shows the activity: only that is learned from. */
+function PartUsed({
+  clip,
+  length,
+  video,
+  onChange,
+}: {
+  clip: Clip;
+  length: number;
+  video: RefObject<HTMLVideoElement | null>;
+  onChange: (interval: Clip["interval"]) => Promise<unknown>;
+}) {
+  const now = clip.interval ?? [0, Math.floor(length * 10) / 10];
+  const [from, setFrom] = useState(String(now[0]));
+  const [to, setTo] = useState(String(now[1]));
+  const [saving, setSaving] = useState(false);
+  const [start, end] = [Number(from), Number(to)];
+  const changed = start !== now[0] || end !== now[1];
+  const problem =
+    !from || !to || start < 0 || end > length + 0.05
+      ? `Choose times between 0 and ${length.toFixed(1)} s.`
+      : end - start < SHORTEST - 1e-6
+        ? `It has to be at least ${SHORTEST} s long.`
+        : null;
+
+  async function save(interval: Clip["interval"]) {
+    setSaving(true);
+    await onChange(interval);
+    setSaving(false);
+  }
+
+  const ends: [string, string, (time: string) => void][] = [
+    ["Starts at (s)", from, setFrom],
+    ["Ends at (s)", to, setTo],
+  ];
+  return (
+    <fieldset className="mt-5" data-testid="part-used">
+      <legend className="font-semibold">Which part shows the activity</legend>
+      <p className="mt-1 max-w-prose text-sm text-muted">
+        {clip.interval
+          ? `Only ${clip.interval[0]} to ${clip.interval[1]} s is learned from.`
+          : "All of it is learned from. If it begins late or ends early, mark the part that shows it."}
+      </p>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        {ends.map(([label, value, set]) => (
+          <div key={label} className="flex items-end gap-1">
+            <div className="w-24">
+              <Field label={label}>
+                <input
+                  type="number"
+                  min={0}
+                  max={length}
+                  step={0.1}
+                  className={inputStyle}
+                  value={value}
+                  onChange={(event) => set(event.target.value)}
+                />
+              </Field>
+            </div>
+            <Button
+              className="px-3"
+              onClick={() => set((video.current?.currentTime ?? 0).toFixed(1))}
+            >
+              Here
+              <span className="sr-only">, where the video is now: {label}</span>
+            </Button>
+          </div>
+        ))}
+        <Button
+          look="primary"
+          disabled={saving || problem !== null || !changed}
+          onClick={() => void save([start, end])}
+        >
+          Use this part
+        </Button>
+        {clip.interval && (
+          <Button disabled={saving} onClick={() => void save(null)}>
+            Use all of it
+          </Button>
+        )}
+      </div>
+      {problem && <p className="mt-2 text-sm text-warn">{problem}</p>}
+    </fieldset>
   );
 }

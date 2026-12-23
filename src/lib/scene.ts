@@ -84,7 +84,12 @@ export type ActionKind =
   | "waving"
   | "hand_at_face"
   | "hand_to_mouth"
-  | "hand_moving_at_head";
+  | "hand_moving_at_head"
+  | "eating"
+  | "combing_hair"
+  | "hand_at_ear"
+  | "hand_at_mouth"
+  | "custom"; // an activity taught at home: its name is the category
 /** How much of what an action is recognised by was seen. Not a probability of being right. */
 export type Quality = "strong" | "fair" | "weak";
 /** Something looked for, in words: seen, seen not to be so, or (null) not possible to tell. */
@@ -101,6 +106,40 @@ export type Action = {
   seconds: number;
   quality: Quality;
   signs: Sign[];
+  // The ways it was recognised, joined by "+": "rules" (over things and hands), "movement",
+  // "video". Absent from an older backend, which has the rules only.
+  source?: string;
+};
+
+/** What someone did last, once it is over. Nothing that was uncertain. */
+export type LastAction = Pick<Action, "kind" | "category" | "quality" | "seconds"> & {
+  ended_at: number;
+};
+
+/** The ways of recognising what people do that can be switched on and off. */
+export type Paths = {
+  objects: boolean; // what is in a hand, and where it goes
+  closer: boolean; // a closer look for small things where a hand is
+  movement: boolean; // how somebody moves, from their body points
+  video: boolean; // the video model, over short pictures of them
+};
+export const ALL_PATHS: Paths = { objects: true, closer: true, movement: true, video: true };
+
+/** What each way makes of somebody by itself, only while asked for. Shares and scores are each
+ * model's own: they aren't chances of being right, and can't be compared with each other. */
+export type Diagnosis = {
+  rules: { kind: ActionKind; category: string | null; quality: Quality } | null;
+  movement: { kind: string; share: number; hand: HandSide | null; seen: number } | null;
+  video: {
+    kind: string;
+    share: number;
+    sure: boolean; // enough, twice running, to count as evidence
+    top: [label: string, share: number][]; // of the model's own 600 classes
+    age: number; // seconds since the latest picture it is about
+    seconds: number; // from the first of the pictures to the last
+  } | null;
+  watching: boolean; // whether the video model is being shown them
+  missing: string[];
 };
 
 /** A hand whose fingers were just read: only near something, not in every frame. */
@@ -185,6 +224,8 @@ export type TrackedPerson = {
   pose: { available: boolean; age?: number; points?: [number, number, number][] };
   // The most telling first. Absent from a backend that doesn't recognise actions.
   actions?: Action[];
+  last_action?: LastAction | null;
+  paths?: Diagnosis | Record<string, never>; // empty until they have been looked at
   hands?: { left?: TrackedHand; right?: TrackedHand };
 };
 
@@ -239,7 +280,12 @@ export type EventKind =
   | "waving"
   | "hand_at_face"
   | "hand_to_mouth"
-  | "hand_moving_at_head";
+  | "hand_moving_at_head"
+  | "eating"
+  | "combing_hair"
+  | "hand_at_ear"
+  | "hand_at_mouth"
+  | "custom";
 
 /** Something that happened. `at` is a frame time: epoch ms from a camera, the place in a video. */
 export type MonitorEvent = {
@@ -291,9 +337,14 @@ export type Observation = {
     pose_ms?: number;
     face_ms?: number;
     interaction_ms?: number;
+    closer_ms?: number; // of that: looking closer for small things
+    movement_ms?: number; // of that: how people move
+    video_ms?: number; // of that: cutting out pictures for the video model
+    video_model_ms?: number; // what the model takes for one, beside the frames and not in them
     poses?: number;
     faces?: number;
     hands?: number;
+    closer_looks?: number;
   };
   // Null or empty from a backend that only finds things, without following people.
   session_id: string | null;
@@ -314,8 +365,10 @@ export type StatusMessage = {
   timestamp_ms: number; // when it changed, epoch milliseconds
 };
 
-/** The answer to asking for skeletons, or not. */
-export type OptionsMessage = { type: "options"; skeleton: boolean };
+/** What to send with observations, and how to recognise what people do. */
+export type Options = { skeleton: boolean; diagnosis: boolean; paths: Paths };
+/** The answer to asking for any of them. */
+export type OptionsMessage = { type: "options" } & Partial<Options>;
 
 export type MonitorMessage = Observation | StatusMessage | OptionsMessage;
 
@@ -409,20 +462,38 @@ export class Recent {
   }
 }
 
-/** What following people costs a frame, on average lately: pose and faces skip most frames. */
-export type PartCosts = {
-  tracking_ms: number | null;
-  pose_ms: number | null;
-  face_ms: number | null;
-  interaction_ms: number | null;
-};
+const PARTS = [
+  "tracking_ms",
+  "pose_ms",
+  "face_ms",
+  "interaction_ms",
+  "closer_ms",
+  "movement_ms",
+  "video_ms",
+  "video_model_ms",
+] as const;
 
-export const NO_COSTS: PartCosts = {
-  tracking_ms: null,
-  pose_ms: null,
-  face_ms: null,
-  interaction_ms: null,
-};
+/** What following people costs a frame, on average lately: pose and faces skip most frames. */
+export type PartCosts = Record<(typeof PARTS)[number], number | null>;
+
+const each = (value: (part: (typeof PARTS)[number]) => number | null) =>
+  Object.fromEntries(PARTS.map((part) => [part, value(part)])) as PartCosts;
+
+export const NO_COSTS = each(() => null);
+
+/** Works those averages out, from the metrics of each observation. */
+export class Costs {
+  private recent = PARTS.map((part) => [part, new Recent()] as const);
+
+  add(metrics: Observation["metrics"]): PartCosts {
+    for (const [part, values] of this.recent) {
+      const ms = metrics[part];
+      if (ms !== undefined) values.add(ms);
+    }
+    const found = new Map(this.recent);
+    return each((part) => found.get(part)?.mean() ?? null);
+  }
+}
 
 /** Waits between attempts to reconnect: 1, 2, 4 and 8 seconds, then every 10. */
 export function retryDelay(attempt: number): number {

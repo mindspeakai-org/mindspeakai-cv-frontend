@@ -1,7 +1,8 @@
 /**
- * Words for what people do with the things around them, and for those things. An action is
- * recognised by rules from signs that were seen or not: they are listed and counted, never
- * turned into a percentage, because nobody has measured how often they are right. Anything that
+ * Words for what people do, and for the things around them. An action is recognised from signs
+ * that were seen or not: they are listed and counted, never turned into a percentage, because
+ * nobody has measured how often they are right. How well it is supported decides how it is put:
+ * they "appear to be" drinking, are "possibly" drinking, or "may be". Anything that
  * can't be known from looking (whether someone swallowed, or follows what they read) is said to
  * appear so. Kept free of React so its logic can be tested with plain Node: `pnpm test`.
  */
@@ -56,8 +57,12 @@ export function doingWords(
   tense: "now" | "past" = "now",
 ): string {
   const weak = action.quality === "weak";
-  const seems = tense === "now" ? "appears to be" : "appeared to be";
   const maybe = tense === "now" ? "may be" : "may have been";
+  const seems = {
+    strong: tense === "now" ? "appears to be" : "appeared to be",
+    fair: "possibly",
+    weak: maybe,
+  }[action.quality];
   const thing = a(action.category);
   switch (action.kind) {
     case "reaching":
@@ -67,19 +72,30 @@ export function doingWords(
     case "carrying":
       return `${weak ? `${maybe} ` : ""}carrying ${thing}`;
     case "drinking":
-      return `${weak ? maybe : seems} drinking from ${thing}`;
+      // Without something seen at the mouth it isn't said what it is drunk from
+      return `${seems} drinking${action.category ? ` from ${thing}` : ""}`;
+    case "eating":
+      return `${seems} eating`;
+    case "combing_hair":
+      return `${seems} combing or brushing their hair`;
+    case "custom":
+      return `${seems} doing “${action.category}”`;
     case "phone_at_ear":
       return "holding a phone near the ear";
     case "using_phone":
-      return `${weak ? maybe : seems} using a phone`;
+      return `${seems} using a phone`;
     case "reading":
-      return `${weak ? maybe : seems} looking at a book`;
+      return `${seems} looking at a book`;
     case "using_laptop":
-      return `${weak ? maybe : seems} using a laptop`;
+      return `${seems} using a laptop`;
     case "waving":
-      return `${weak ? maybe : seems} waving`;
+      return `${seems} waving`;
     case "hand_at_face":
       return "a hand at the face";
+    case "hand_at_mouth":
+      return "a hand at the mouth";
+    case "hand_at_ear":
+      return "a hand at the ear";
     case "hand_to_mouth":
       return "bringing a hand to the mouth again and again";
     case "hand_moving_at_head":
@@ -89,6 +105,28 @@ export function doingWords(
 
 /** The same, standing alone. */
 export const doingTitle = (...args: Parameters<typeof doingWords>) => upper(doingWords(...args));
+
+const KIND_NAMES: Record<string, string> = {
+  hand_to_mouth: "Hand to the mouth",
+  hand_moving_at_head: "Hand moving at the head",
+  combing_hair: "Combing hair",
+  using_phone: "Using a phone",
+  using_laptop: "Using a laptop",
+  phone_at_ear: "Phone at the ear",
+};
+
+/** What one way of recognising says by itself, in a word or two: "Combing hair". */
+export const kindName = (kind: string) => KIND_NAMES[kind] ?? upper(kind.replaceAll("_", " "));
+
+/** What a broad description leaves open. Null for the others. */
+export function leftOpen(kind: ActionKind): string | null {
+  if (kind === "hand_at_mouth") return "As when eating, drinking or smoking: it can't tell which.";
+  if (kind === "hand_at_ear") return "As when listening to a phone, but no phone is seen.";
+  return null;
+}
+
+/** Where a thing would tell more, that none was seen is worth saying. */
+export const NEEDS_THING: ActionKind[] = ["drinking", "eating", "hand_at_mouth"];
 
 const HANDS: Record<HandSide, string> = { left: "Left", right: "Right", both: "Both" };
 export const handWords = (hand: HandSide | null) => (hand ? HANDS[hand] : null);
@@ -101,16 +139,31 @@ export function signsSeen(signs: Sign[]): string {
   return `${seen} of ${told.length} ${told.length === 1 ? "sign" : "signs"} seen`;
 }
 
+/** How well something is supported by what was seen. With nothing to go by it is unknown. */
 export const QUALITY_WORDS: Record<Quality, string> = {
-  strong: "Clear",
-  fair: "Partly seen",
+  strong: "Strongly supported",
+  fair: "Possible",
   weak: "Uncertain",
 };
+
+const SOURCES: Record<string, string> = {
+  rules: "the things and hands seen",
+  movement: "how they move",
+  video: "what the pictures look like",
+};
+
+/** Which kinds of evidence it was recognised from: "Recognised from how they move." */
+export function sourceWords(source: string): string {
+  const found = source.split("+").map((name) => SOURCES[name] ?? name);
+  const last = found.pop();
+  return `Recognised from ${found.length ? `${found.join(", ")} and ` : ""}${last}.`;
+}
 
 /** What someone did, in the timeline. `who` starts the sentence. Null for any other event. */
 export function describeDone(event: MonitorEvent, who: string): string | null {
   const { category, quality, seconds } = event.detail;
   const weak = quality === "weak";
+  const said = quality ?? "fair";
   const thing = event.detail.object ? thingName(event.detail.object) : "Something";
   switch (event.kind) {
     case "object_observed":
@@ -128,11 +181,15 @@ export function describeDone(event: MonitorEvent, who: string): string | null {
     case "released":
       return `${who} let go of ${the(category)}`;
     case "drinking_started":
-      return `${who} ${weak ? "may be" : "appears to be"} drinking`;
+      return sentence(who, doingWords({ kind: "drinking", category: null, quality: said }));
     case "drinking_finished":
       return `${who} stopped what looked like drinking${seconds ? ` after ${Math.max(1, Math.round(seconds))}s` : ""}`;
     case "hand_at_face":
       return `${who} touched their face`;
+    case "hand_at_mouth":
+      return `${who} brought a hand to the mouth`;
+    case "hand_at_ear":
+      return `${who} held a hand at the ear`;
     case "holding":
     case "carrying":
     case "phone_at_ear":
@@ -141,18 +198,21 @@ export function describeDone(event: MonitorEvent, who: string): string | null {
     case "using_laptop":
     case "waving":
     case "hand_to_mouth":
-    case "hand_moving_at_head": {
-      const words = doingWords({
-        kind: event.kind as ActionKind,
-        category: category ?? null,
-        quality: quality ?? "fair",
-      });
-      return `${who} ${/^(may|appears)/.test(words) ? "" : "is "}${words}`;
-    }
+    case "hand_moving_at_head":
+    case "eating":
+    case "combing_hair":
+    case "custom":
+      return sentence(
+        who,
+        doingWords({ kind: event.kind, category: category ?? null, quality: said }),
+      );
     default:
       return null;
   }
 }
+
+const sentence = (who: string, words: string) =>
+  `${who} ${/^(may|appears)/.test(words) ? "" : "is "}${words}`;
 
 const STATES: Record<ThingState, string> = {
   visible: "In view",
