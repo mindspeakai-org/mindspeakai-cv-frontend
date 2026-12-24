@@ -97,3 +97,28 @@ export function ErrorNote({ error }: { error: unknown }) {
     </p>
   );
 }
+
+export function Toggle({
+  checked,
+  onChange,
+  disabled = false,
+  children,
+}: {
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <label className={`flex min-h-11 items-center gap-2 ${disabled ? "opacity-50" : ""}`}>
+      <input
+        type="checkbox"
+        className="size-4 accent-accent"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      {children}
+    </label>
+  );
+}

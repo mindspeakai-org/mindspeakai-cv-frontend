@@ -88,6 +88,7 @@ export type ActionKind =
   | "eating"
   | "combing_hair"
   | "hand_at_ear"
+  | "hand_on_head"
   | "hand_at_mouth"
   | "custom"; // an activity taught at home: its name is the category
 /** How much of what an action is recognised by was seen. Not a probability of being right. */
@@ -170,6 +171,56 @@ export type TrackedThing = {
   tracking: number; // 0 to 1, falling while it isn't seen: a guide, not a probability
   held_by: number | null; // a track_id
   hand: HandSide | null;
+  // Absent from an older backend
+  track?: number; // across all kinds, and kept if it turns out to be another kind
+  since?: number; // ms, a frame time: when it was first seen
+  sources?: ("whole" | "closer")[]; // seen in the whole picture, in a closer look, or both
+  stability?: number; // the share of the latest evidence that is for this name, 0 to 1
+  uncertainty?: number; // normalised Shannon entropy of class evidence, 0 to 1
+  alternatives?: [name: string, share: number][]; // top alternative labels and shares
+  reason?: string; // why it is believed to be there
+};
+
+/** A name the detector gave something, and how sure it was. Only its own: none is made up. */
+export type Named = [kind: string, confidence: number];
+
+/** One thing detected in a frame, and what became of it. */
+export type Judged = {
+  names: Named[]; // surest first
+  whole: number | null; // how sure, in the whole picture
+  closer: number | null; // and in a closer look, if there was one
+  bbox: Detection["bbox"];
+  state: "confirmed" | "unsure" | "ignored"; // shown, followed but not shown, or neither
+  id: string | null; // of the thing it is, if that is shown
+  track: number | null;
+  lately: Named[] | null; // the evidence of the last seconds, by name
+  seconds: number | null; // since it was first seen
+  reason: string;
+};
+
+type SeenThere = { name: string; confidence: number; bbox: Detection["bbox"] };
+
+/** A part of the frame that was looked at by itself, at full size. */
+export type Crop = {
+  bbox: Detection["bbox"];
+  why: "hand" | "candidate" | "asked";
+  hands: ("left" | "right")[]; // that are in it
+  track_id: number | null; // whose
+  ms: number;
+  found: SeenThere[];
+  left_out: (SeenThere & { reason: string })[];
+};
+
+/** Which parts of a picture to go by: all of it, only looks at hands, or both as monitoring does. */
+export type Way = "whole" | "hands" | "both";
+
+/** What the Object Inspector is told of a frame, besides what monitoring is. */
+export type Inspection = {
+  way: Way;
+  detector: { model: string; input_size: number };
+  candidates: Judged[];
+  crops: Crop[];
+  hands: { track_id: number; hand: "left" | "right"; at: [number, number]; scale: number }[];
 };
 
 export type Relation =
@@ -284,6 +335,7 @@ export type EventKind =
   | "eating"
   | "combing_hair"
   | "hand_at_ear"
+  | "hand_on_head"
   | "hand_at_mouth"
   | "custom";
 
@@ -352,8 +404,12 @@ export type Observation = {
   tracks: TrackedPerson[];
   candidates: Candidate[];
   object_tracks: TrackedThing[];
+  // Which of `objects` are of kinds that aren't followed. The rest are to be shown only once
+  // they are in object_tracks. Absent if nothing is followed, and from an older backend.
+  others?: number[];
   relationships: Relationship[];
   events: MonitorEvent[]; // new in this frame, though possibly dated earlier
+  inspection?: Inspection; // only for the Object Inspector
 };
 
 export type CameraStatus = "active" | "paused" | "disconnected";
@@ -370,7 +426,7 @@ export type Options = { skeleton: boolean; diagnosis: boolean; paths: Paths };
 /** The answer to asking for any of them. */
 export type OptionsMessage = { type: "options" } & Partial<Options>;
 
-export type MonitorMessage = Observation | StatusMessage | OptionsMessage;
+export type MonitorMessage = Observation | StatusMessage | OptionsMessage | { type: "look" };
 
 type Following =
   "session_id" | "room" | "tracks" | "candidates" | "object_tracks" | "relationships" | "events";
@@ -417,10 +473,10 @@ export function placeBox(
   };
 }
 
-/** How many of each kind of object, most first, then by name. */
-export function countLabels(found: Detection[]): [string, number][] {
+/** How many of each name, most first, then by name. */
+export function countNames(names: string[]): [string, number][] {
   const counts = new Map<string, number>();
-  for (const { label } of found) counts.set(label, (counts.get(label) ?? 0) + 1);
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
   return [...counts].sort(([a, m], [b, n]) => n - m || a.localeCompare(b));
 }
 
@@ -495,6 +551,18 @@ export class Costs {
   }
 }
 
+const DETECTOR_FAMILIES: [string, string][] = [
+  ["yolox_", "YOLOX-"],
+  ["dfine_", "D-FINE-"],
+  ["rtdetr_v2_", "RT-DETRv2-"],
+];
+
+/** "yolox_tiny" → "YOLOX-tiny", "dfine_n" → "D-FINE-n". */
+export function detectorName(model: string): string {
+  const [prefix, name] = DETECTOR_FAMILIES.find(([p]) => model.startsWith(p)) ?? ["", ""];
+  return prefix ? name + model.slice(prefix.length) : model;
+}
+
 /** Waits between attempts to reconnect: 1, 2, 4 and 8 seconds, then every 10. */
 export function retryDelay(attempt: number): number {
   return Math.min(1000 * 2 ** attempt, 10_000);
@@ -508,5 +576,7 @@ export const CLOSED: Record<number, { message: string; retry: boolean }> = {
   1008: { message: "Only the organiser can use monitoring.", retry: false },
   1011: { message: "The backend couldn't load the detector. Trying again…", retry: true },
   4400: { message: "The backend couldn't read a frame, so monitoring stopped.", retry: false },
-  4409: { message: "Monitoring continued in another window.", retry: false },
+  4409: { message: "The camera is now used by another window.", retry: false },
+  4423: { message: "A camera is being monitored in another window.", retry: false },
 };
+export const MONITORING_ELSEWHERE = 4423;

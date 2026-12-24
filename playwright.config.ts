@@ -4,6 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 // The first time: pnpm exec playwright install chromium
 export default defineConfig({
   testDir: "e2e",
+  globalSetup: "./e2e/setup.ts",
   fullyParallel: true,
   // Each test runs a browser encoding camera frames: more at once starves a busy computer.
   workers: 2,

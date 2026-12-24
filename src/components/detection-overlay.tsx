@@ -85,7 +85,7 @@ export function DetectionOverlay({
     category === "people"
       ? untracked(observation.people, [...tracks, ...candidates])
       : category === "objects"
-        ? unfollowed(observation.objects, things)
+        ? unfollowed(observation)
         : observation[category];
   const holder = (thing: TrackedThing) => {
     const track = tracks.find(({ track_id }) => track_id === thing.held_by);
@@ -325,7 +325,7 @@ function Unverified({
 }
 
 /** Above the box, or just inside it at the top of the picture. */
-function Label({ top, colour, lines }: { top: number; colour: string; lines: string[] }) {
+export function Label({ top, colour, lines }: { top: number; colour: string; lines: string[] }) {
   if (lines.length === 0) return null;
   return (
     <span

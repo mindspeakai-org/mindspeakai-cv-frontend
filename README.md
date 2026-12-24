@@ -45,6 +45,7 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | Train | Train on the used clips and see how well it does on held-out ones, for activities and personal styles. Switch a taught model on for the Monitor page, off, or back to the one before |
 | Live | Recognise the person, the activity, whose style it is, and when someone is copying another person. Frames are not saved |
 | Monitor | Find people, household objects and pets with a camera or a video file, and see how fast it goes. Follows each person, tells their posture and what they do, such as picking up, holding or appearing to drink, with the reasons and also when the thing itself isn't found. **How activities are recognised** shows what each way of recognising makes of them and switches it on or off. Puts names to them by face or by you, shows who is present and who came and went, and keeps a history and daily totals you can correct or delete. Needs no training. Frames are not saved |
+| Object Inspector | Hold objects up to a camera, or choose a video or photo, and see what was detected, where, how surely, and why it was shown or left out. Has a guided test, and keeps what you say was right or wrong, without pictures |
 | Join | Where an invite link leads. Only used on the internet |
 | Pair | Where a phone enters its code. Only used with `./start.sh --phone` |
 
@@ -62,6 +63,8 @@ Use `localhost`: browsers only allow the camera there or over HTTPS.
 | `src/lib/actions.ts` | Words for what people do with things, and for those things |
 | `src/lib/human.ts`, `src/app/monitor/` | Words, colours and places for people followed, and the Monitor page's panels |
 | `src/app/monitor/ways.tsx` | **How activities are recognised**: switches, costs, and what each way makes of each person |
+| `src/lib/inspector.ts`, `src/app/objects/` | What the Object Inspector makes of an answer, and its panels |
+| `src/components/watch-controls.tsx`, `src/components/file-view.tsx` | Start, pause and stop, the status line, and a chosen video or photo: for Monitor and the Object Inspector |
 | `src/app/train/activities.tsx` | The versions taught for the Monitor page |
 | `src/components/detection-overlay.tsx` | Draws detected boxes over the picture |
 
@@ -75,6 +78,8 @@ pnpm test:browser          # first time: pnpm exec playwright install chromium
 pnpm build
 PHONE_BUILD=1 NEXT_PUBLIC_API_URL=/api pnpm build
 ```
+
+Browser tests require FFmpeg on your PATH to generate a three-second test video locally.
 
 `pnpm test` checks the logic in `src/lib/` with Node's own test runner. `pnpm test:browser` builds
 the dashboard and drives the Monitor, People, Clips, Train and Collect pages in Chromium with a fake camera and a fake backend, in

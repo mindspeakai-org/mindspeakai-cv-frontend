@@ -42,6 +42,34 @@ async function fakeBackend(page: Page, views = { front: 8, left: 3, right: 3 }) 
         visits: camera ? 2 : 0,
         seconds: { sitting: 754, standing: 60, walking: 18, lying: 0, bending: 0, unknown: 0 },
         observed_seconds: 832,
+        actions: camera
+          ? [
+              {
+                kind: "drinking",
+                category: "cup",
+                times: 4,
+                seconds: 25,
+                usual_seconds: 6.4,
+                hand: "right",
+                hand_times: 3,
+                hand_known: 4,
+                sessions: 1,
+                last: T0 + 540_000,
+              },
+              {
+                kind: "custom",
+                category: "Watering plants",
+                times: 1,
+                seconds: 12,
+                usual_seconds: 12,
+                hand: null,
+                hand_times: 0,
+                hand_known: 0,
+                sessions: 1,
+                last: T0 + 300_000,
+              },
+            ]
+          : [],
         sessions: camera
           ? [
               {
@@ -119,6 +147,11 @@ test.describe("what is remembered of someone", () => {
     await expect(memory).toContainText(
       "Arrived 14:02:00, still here when watching stopped at 14:10:00",
     );
+    const done = page.getByTestId("memory-actions").getByRole("listitem");
+    await expect(done).toHaveText([
+      "Drinking from a cup · 4 times, usually for about 6s, mostly with the right hand (3 of 4) · last 19 Dec 2026, 14:09",
+      "Watering plants · Once, for 12s · last 19 Dec 2026, 14:05",
+    ]);
     await memory.getByLabel("Seen on").selectOption("Recorded videos");
     await expect(memory).toContainText("Nothing yet.");
   });

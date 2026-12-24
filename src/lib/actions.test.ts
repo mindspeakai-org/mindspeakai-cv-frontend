@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   QUALITY_WORDS,
   describeDone,
+  doneTitle,
   doingTitle,
   doingWords,
   isFaint,
@@ -15,7 +16,7 @@ import {
   thingName,
   thingState,
 } from "./actions.ts";
-import { describeEvent, placeHand, timeline, unfollowed } from "./human.ts";
+import { describeEvent, namesInView, placeHand, timeline, unfollowed } from "./human.ts";
 import type { ActionKind, MonitorEvent, TrackedThing } from "./scene.ts";
 
 const event = (
@@ -93,6 +94,8 @@ test("what can't be told apart is described, and not guessed", () => {
   assert.equal(describeEvent(event("hand_at_mouth")), "Rahul brought a hand to the mouth");
   assert.equal(doingTitle({ kind: "hand_at_ear", ...at }), "A hand at the ear");
   assert.equal(describeEvent(event("hand_at_ear")), "Rahul held a hand at the ear");
+  assert.equal(doingTitle({ kind: "hand_on_head", ...at }), "A hand on the head");
+  assert.equal(describeEvent(event("hand_on_head")), "Rahul held a hand on the head");
   assert.equal(leftOpen("drinking"), null);
 });
 
@@ -103,6 +106,16 @@ test("an activity taught at home goes by its own name", () => {
     describeEvent(event("custom", { category: "Watering plants", quality: "fair" })),
     "Rahul is possibly doing “Watering plants”",
   );
+});
+
+test("what somebody did is headed by what it was, and with what", () => {
+  assert.equal(doneTitle("drinking", "bottle"), "Drinking from a bottle");
+  assert.equal(doneTitle("drinking", null), "Drinking");
+  assert.equal(doneTitle("holding", "cup"), "Holding a cup");
+  assert.equal(doneTitle("carrying", null), "Carrying something");
+  assert.equal(doneTitle("combing_hair", null), "Combing hair");
+  assert.equal(doneTitle("phone_at_ear", "phone"), "Phone at the ear");
+  assert.equal(doneTitle("custom", "Watering plants"), "Watering plants");
 });
 
 test("which kinds of evidence it was recognised from", () => {
@@ -200,7 +213,26 @@ test("a thing followed isn't drawn twice", () => {
     { ...found, bbox: [101, 100, 121, 160] as [number, number, number, number] },
     { ...found, bbox: [300, 100, 320, 160] as [number, number, number, number] },
   ];
-  assert.deepEqual(unfollowed(boxes, [thing("bottle_01")]), [boxes[1]]);
+  const seen = { objects: boxes, object_tracks: [thing("bottle_01")] };
+  assert.deepEqual(unfollowed(seen), [boxes[1]]);
+});
+
+test("a box of a kind that is followed is only shown once it is believed", () => {
+  const at = (label: string, left: number) => ({
+    class_id: 0,
+    label,
+    confidence: 0.6,
+    bbox: [left, 100, left + 20, 160] as [number, number, number, number],
+  });
+  const objects = [at("cell phone", 600), at("teddy bear", 300), at("bottle", 101)];
+  const window = { objects, others: [1], object_tracks: [thing("bottle_01")] };
+  assert.deepEqual(unfollowed(window), [objects[1]]);
+  assert.deepEqual(namesInView(window), ["bottle", "teddy bear"]);
+  // One out of sight is remembered, but isn't in view
+  const lost = { ...window, object_tracks: [thing("bottle_01", { state: "temporarily_lost" })] };
+  assert.deepEqual(namesInView(lost), ["teddy bear"]);
+  // With nothing followed there is only the detector's word
+  assert.equal(namesInView({ objects, object_tracks: [] }).length, 3);
 });
 
 test("being near something is a faint link, holding it is not", () => {

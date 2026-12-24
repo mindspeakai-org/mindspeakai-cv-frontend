@@ -74,7 +74,12 @@ export default function Overview() {
             <span>Model: {workflow.model_ready ? "Ready" : "Missing dependencies"}</span>
             <span>Dataset: {workflow.dataset_ready ? "Ready to train" : "Needs more footage/labels"}</span>
             <span>
-              Camera: {monitor?.watching ? `Connected (${monitor.watching.camera_id})` : "Idle"}
+              Camera:{" "}
+              {monitor?.watching
+                ? monitor.watching.inspecting
+                  ? "In use by the Object Inspector"
+                  : `Connected (${monitor.watching.camera_id})`
+                : "Idle"}
             </span>
             {workflow.training.running && <span className="text-accent">Training in progress…</span>}
             {workflow.latest_evaluation && (

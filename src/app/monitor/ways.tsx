@@ -16,12 +16,12 @@ const WAYS: { way: keyof Paths; name: string; hint: string }[] = [
   {
     way: "movement",
     name: "Movement",
-    hint: "How somebody moves, whatever is in their hands. Activities you taught need it.",
+    hint: "How somebody moves, whatever is in their hands.",
   },
   {
     way: "video",
     name: "Video model",
-    hint: "What a few seconds of pictures of somebody look like, while a hand is up.",
+    hint: "What a few seconds of pictures of somebody look like, while a hand is up. Activities you taught need it, and with one switched on it watches whoever is there.",
   },
 ];
 

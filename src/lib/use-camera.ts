@@ -16,18 +16,46 @@ export type CameraState = "off" | "starting" | "on" | "blocked" | "unavailable" 
 
 export type CameraDevice = { id: string; label: string };
 
+/** auto: near 720p, whatever the camera makes of that. The others are asked for by name first. */
+export type CameraQuality = "auto" | "720p" | "1080p";
+export const CAMERA_QUALITIES: [CameraQuality, string][] = [
+  ["auto", "Automatic"],
+  ["720p", "720p"],
+  ["1080p", "1080p, where the camera has it"],
+];
+const SIZES: Record<CameraQuality, [width: number, height: number]> = {
+  auto: [1280, 720],
+  "720p": [1280, 720],
+  "1080p": [1920, 1080],
+};
+
+/** What was asked of the camera, and what it gives. */
+export type CameraFormat = {
+  asked: [width: number, height: number];
+  width: number | null;
+  height: number | null;
+  frameRate: number | null;
+  label: string;
+};
+
 /**
  * Turns the camera on while the page is open, and off when you leave. With `enabled: false` it
  * stays off until enabled. `deviceId` picks a camera from `devices`. A camera that is unplugged
- * comes back by itself when it is plugged in again.
+ * comes back by itself when it is plugged in again. A camera without the `quality` asked for
+ * gives what it has that is nearest: `format` says what that is.
  */
-export function useCamera({ enabled = true, deviceId }: { enabled?: boolean; deviceId?: string } = {}) {
+export function useCamera({
+  enabled = true,
+  deviceId,
+  quality = "auto",
+}: { enabled?: boolean; deviceId?: string; quality?: CameraQuality } = {}) {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [state, setState] = useState<CameraState>("off");
   const [facing, setFacing] = useState<Facing>("user");
   const [canFlip, setCanFlip] = useState(false);
   const [devices, setDevices] = useState<CameraDevice[]>([]);
+  const [format, setFormat] = useState<CameraFormat | null>(null);
   const [attempt, setAttempt] = useState(0);
   const known = Boolean(useMe().data); // don't ask anyone for their camera before they're let in
   const wanted = known && enabled;
@@ -42,15 +70,12 @@ export function useCamera({ enabled = true, deviceId }: { enabled?: boolean; dev
       try {
         if (!navigator.mediaDevices)
           throw new Error("The camera needs a secure page: use localhost, or phone.sh on a phone.");
-        const opened = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            frameRate: { ideal: 30 },
-            ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing }),
-          },
-        });
+        const [width, height] = SIZES[quality];
+        const opened = await openCamera(
+          { width, height },
+          quality !== "auto",
+          deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing },
+        );
         if (left) return opened.getTracks().forEach((track) => track.stop());
         active = opened;
         setError(null);
@@ -64,6 +89,13 @@ export function useCamera({ enabled = true, deviceId }: { enabled?: boolean; dev
         });
         // Only phones and tablets say which way a camera faces. Names show once allowed.
         const settings = opened.getVideoTracks()[0].getSettings();
+        setFormat({
+          asked: [width, height],
+          width: settings.width ?? null,
+          height: settings.height ?? null,
+          frameRate: settings.frameRate ?? null,
+          label: opened.getVideoTracks()[0].label,
+        });
         const cameras = await videoInputs();
         if (left) return;
         setCanFlip(cameras.length > 1 && Boolean(settings.facingMode));
@@ -81,9 +113,10 @@ export function useCamera({ enabled = true, deviceId }: { enabled?: boolean; dev
       left = true;
       active?.getTracks().forEach((track) => track.stop());
       setStream(null);
+      setFormat(null);
       setState("off");
     };
-  }, [facing, deviceId, wanted, attempt]);
+  }, [facing, deviceId, wanted, attempt, quality]);
 
   // Try again when a camera is plugged in, after one was lost or none was found.
   useEffect(() => {
@@ -104,8 +137,29 @@ export function useCamera({ enabled = true, deviceId }: { enabled?: boolean; dev
     facing,
     flip: canFlip ? flip : null,
     devices,
+    format,
     retry,
   };
+}
+
+/** Opens a camera at just this size if `exactly` and it can, or else at the nearest it has. */
+async function openCamera(
+  { width, height }: { width: number; height: number },
+  exactly: boolean,
+  which: MediaTrackConstraints,
+): Promise<MediaStream> {
+  const open = (size: MediaTrackConstraints) =>
+    navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { ...size, frameRate: { ideal: 30 }, ...which },
+    });
+  if (exactly)
+    try {
+      return await open({ width: { exact: width }, height: { exact: height } });
+    } catch (problem) {
+      if ((problem as Error).name !== "OverconstrainedError") throw problem;
+    }
+  return open({ width: { ideal: width }, height: { ideal: height } });
 }
 
 async function videoInputs(): Promise<CameraDevice[]> {

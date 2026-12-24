@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CameraView } from "@/components/camera-view";
 import { COLOURS, DetectionOverlay, type TrackDrawing } from "@/components/detection-overlay";
-import { Button, ErrorNote, Field, PageTitle, inputStyle } from "@/components/ui";
+import { FileView } from "@/components/file-view";
+import { ErrorNote, Field, PageTitle, Toggle, inputStyle } from "@/components/ui";
+import { Controls, StatusLine } from "@/components/watch-controls";
 import {
   refreshMonitorHistory,
   useDaySummary,
@@ -11,17 +13,23 @@ import {
   useMonitorStatus,
   type MonitorStatus,
 } from "@/lib/api";
-import type { Doorway } from "@/lib/human";
+import { namesInView, type Doorway } from "@/lib/human";
 import {
   ALL_PATHS,
   CATEGORIES,
-  countLabels,
+  countNames,
+  detectorName,
   type Category,
   type Observation,
   type PartCosts,
 } from "@/lib/scene";
-import { useCamera, type CameraState } from "@/lib/use-camera";
-import { useMonitor, type Connection } from "@/lib/use-monitor";
+import {
+  CAMERA_QUALITIES,
+  useCamera,
+  type CameraQuality,
+  type CameraState,
+} from "@/lib/use-camera";
+import { longestFor, useMonitor, type Connection, type Sending } from "@/lib/use-monitor";
 import { useWakeLock } from "@/lib/use-wake-lock";
 import { DailyActivity } from "./daily";
 import { ThingsHere } from "./doing";
@@ -61,17 +69,6 @@ const PARTS: Record<string, string> = {
   video: "Video model",
 };
 const POSTURE_READERS = { learned: "Rules, then learned model", rules: "Rules" };
-const DETECTOR_FAMILIES: [string, string][] = [
-  ["yolox_", "YOLOX-"],
-  ["dfine_", "D-FINE-"],
-  ["rtdetr_v2_", "RT-DETRv2-"],
-];
-
-/** "yolox_tiny" → "YOLOX-tiny", "dfine_n" → "D-FINE-n". */
-function detectorName(model: string): string {
-  const [prefix, name] = DETECTOR_FAMILIES.find(([p]) => model.startsWith(p)) ?? ["", ""];
-  return prefix ? name + model.slice(prefix.length) : model;
-}
 const CAMERA_STATES: Record<CameraState, string> = {
   off: "Off",
   starting: "Starting",
@@ -121,10 +118,12 @@ function Watcher() {
   });
   const [paths, setPaths] = useState(ALL_PATHS); // ways of recognising what people do
   const [comparing, setComparing] = useState(false); // and whether what each says is shown
+  const [quality, setQuality] = useState<CameraQuality>("auto");
   const video = useRef<HTMLVideoElement>(null);
 
   const fromFile = choice === FILE;
   const camera = useCamera({
+    quality,
     enabled: running && !fromFile,
     deviceId: choice && !fromFile ? choice : undefined,
   });
@@ -142,6 +141,7 @@ function Watcher() {
     skeleton: boxes && shown.people && drawing.skeletons,
     diagnosis: comparing,
     paths,
+    longest: fromFile ? undefined : longestFor(quality),
   });
   const { data: status, mutate: refreshStatus } = useMonitorStatus(running);
   const { data: today } = useDaySummary("today", running);
@@ -206,6 +206,7 @@ function Watcher() {
     <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
       <div className="min-w-0">
         <Controls
+          start="Start monitoring"
           running={running}
           paused={paused}
           canStart={!fromFile || file !== null}
@@ -229,6 +230,21 @@ function Watcher() {
               <option value={FILE}>A video file</option>
             </select>
           </Field>
+          {!fromFile && (
+            <Field label="Picture">
+              <select
+                className={inputStyle}
+                value={quality}
+                onChange={(event) => setQuality(event.target.value as CameraQuality)}
+              >
+                {CAMERA_QUALITIES.map(([value, name]) => (
+                  <option key={value} value={value}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           {fromFile && (
             <Field label="Video">
               <input
@@ -256,7 +272,13 @@ function Watcher() {
 
         <div className="mt-3">
           {fromFile ? (
-            <FileView video={video} url={file?.url ?? null} onEnded={() => setFinished(true)}>
+            <FileView
+              pictureRef={video}
+              url={file?.url ?? null}
+              label="Video being monitored"
+              idle="Choose a video. It stays on this computer and is analysed like a camera."
+              onEnded={() => setFinished(true)}
+            >
               {seen && boxes && (
                 <DetectionOverlay
                   observation={seen}
@@ -386,6 +408,7 @@ function Watcher() {
           observation={seen}
           costs={monitor.costs}
           roundTrip={running ? monitor.roundTrip : null}
+          sending={monitor.sending}
           camera={
             fromFile
               ? file
@@ -409,129 +432,9 @@ function Watcher() {
   );
 }
 
-function Controls({
-  running,
-  paused,
-  canStart,
-  onStart,
-  onPause,
-  onStop,
-  children,
-}: {
-  running: boolean;
-  paused: boolean;
-  canStart: boolean;
-  onStart: () => void;
-  onPause: () => void;
-  onStop: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="grid min-w-48 flex-1 gap-3 sm:max-w-md sm:grid-cols-2">{children}</div>
-      <div className="flex gap-2">
-        {!running ? (
-          <Button look="primary" onClick={onStart} disabled={!canStart}>
-            Start monitoring
-          </Button>
-        ) : (
-          <>
-            <Button onClick={onPause} aria-pressed={paused}>
-              {paused ? "Resume" : "Pause"}
-            </Button>
-            <Button look="danger" onClick={onStop}>
-              Stop
-            </Button>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Always says whether anything is being analysed, so nobody is watched without knowing. */
-function StatusLine({
-  running,
-  paused,
-  connection,
-  camera,
-  finished,
-}: {
-  running: boolean;
-  paused: boolean;
-  connection: Connection;
-  camera: CameraState;
-  finished: boolean; // the video has played to its end
-}) {
-  let text = "Not monitoring. The camera is off.";
-  let live = false;
-  if (running && paused) text = "Paused. Nothing is being analysed.";
-  else if (running && finished) text = "Video finished. What is shown is its last frame.";
-  else if (running && camera === "disconnected")
-    text = "The camera was disconnected. Waiting for it…";
-  else if (running && (camera === "blocked" || camera === "unavailable"))
-    text = "No camera to watch.";
-  else if (running && connection === "reconnecting") text = "Reconnecting to the backend…";
-  else if (running && connection === "ended") text = "Stopped.";
-  else if (running && connection === "live") {
-    text = "Monitoring. Frames are being analysed.";
-    live = true;
-  } else if (running) text = "Starting…";
-
-  return (
-    <p role="status" className="mt-4 flex items-center gap-2 text-sm font-medium">
-      <span
-        aria-hidden
-        className={`size-2.5 shrink-0 rounded-full ${live ? "animate-pulse bg-bad" : "bg-muted"}`}
-      />
-      {text}
-    </p>
-  );
-}
-
-function FileView({
-  video,
-  url,
-  onEnded,
-  children,
-}: {
-  video: RefObject<HTMLVideoElement | null>;
-  url: string | null;
-  onEnded: () => void;
-  children?: ReactNode;
-}) {
-  const [shape, setShape] = useState(16 / 9);
-  return (
-    <div
-      className="relative mx-auto overflow-hidden rounded-md bg-black"
-      style={{ aspectRatio: shape, width: `min(100%, calc(70svh * ${shape}))` }}
-    >
-      {url ? (
-        <video
-          ref={video}
-          src={url}
-          muted
-          playsInline
-          aria-label="Video being monitored"
-          onEnded={onEnded}
-          onResize={(e) => {
-            const { videoWidth, videoHeight } = e.currentTarget;
-            if (videoWidth && videoHeight) setShape(videoWidth / videoHeight);
-          }}
-          className="size-full object-contain"
-        />
-      ) : (
-        <p className="absolute inset-0 grid place-items-center p-6 text-center text-white">
-          Choose a video. It stays on this computer and is analysed like a camera.
-        </p>
-      )}
-      {children}
-    </div>
-  );
-}
-
 function InView({ observation }: { observation: Observation | null }) {
-  const kinds = observation ? countLabels(observation.objects) : [];
+  const names = observation ? namesInView(observation) : [];
+  const kinds = countNames(names);
   return (
     <section>
       <h2 className="font-semibold">In view</h2>
@@ -543,7 +446,11 @@ function InView({ observation }: { observation: Observation | null }) {
               {NAMES[category]}
             </dt>
             <dd className="text-3xl font-semibold tabular-nums" data-testid={`count-${category}`}>
-              {observation ? observation[category].length : "–"}
+              {observation
+                ? category === "objects"
+                  ? names.length
+                  : observation[category].length
+                : "–"}
             </dd>
           </div>
         ))}
@@ -572,6 +479,7 @@ function Health({
   observation,
   costs,
   roundTrip,
+  sending,
   camera,
   connection,
   detector,
@@ -580,6 +488,7 @@ function Health({
   observation: Observation | null;
   costs: PartCosts;
   roundTrip: number | null;
+  sending: Sending | null;
   camera: string;
   connection: Connection;
   detector: { model: string; input_size: number } | null;
@@ -596,6 +505,7 @@ function Health({
     (state && MODEL_STATES[state]) || time(ms);
   const rows: [string, string][] = [
     ["Camera", camera],
+    ["Picture", sending ? `${sending.sent.join(" × ")}, ${Math.round(sending.bytes / 1000)} kB` : "–"],
     ["Backend", CONNECTIONS[connection]],
     ["Analysed", fps ? `${fps.toFixed(1)} frames a second` : "–"],
     ["Detection", time(metrics?.inference_ms)],
@@ -648,31 +558,6 @@ function Health({
         that last for this session only. Names come from enrolled faces, or from you.
       </p>
     </section>
-  );
-}
-
-function Toggle({
-  checked,
-  onChange,
-  disabled = false,
-  children,
-}: {
-  checked: boolean;
-  onChange: (on: boolean) => void;
-  disabled?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <label className={`flex min-h-11 items-center gap-2 ${disabled ? "opacity-50" : ""}`}>
-      <input
-        type="checkbox"
-        className="size-4 accent-accent"
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-      {children}
-    </label>
   );
 }
 

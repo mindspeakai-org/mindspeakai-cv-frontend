@@ -19,7 +19,8 @@ import type {
   TrackedThing,
 } from "./scene.ts";
 
-const KINDS: Record<string, string> = {
+/** What the backend's kinds of things are called here. The list of them is cvpipeline.kinds. */
+export const KINDS: Record<string, string> = {
   bottle: "bottle",
   cup: "cup",
   glass: "glass",
@@ -28,6 +29,16 @@ const KINDS: Record<string, string> = {
   book: "book",
   backpack: "backpack",
   remote: "remote control",
+  bowl: "bowl",
+  mouse: "computer mouse",
+  keyboard: "keyboard",
+  clock: "clock",
+  handbag: "handbag",
+  suitcase: "suitcase",
+  scissors: "pair of scissors",
+  toothbrush: "toothbrush",
+  spoon: "spoon",
+  fork: "fork",
   chair: "chair",
   sofa: "sofa",
   table: "table",
@@ -96,6 +107,8 @@ export function doingWords(
       return "a hand at the mouth";
     case "hand_at_ear":
       return "a hand at the ear";
+    case "hand_on_head":
+      return "a hand on the head";
     case "hand_to_mouth":
       return "bringing a hand to the mouth again and again";
     case "hand_moving_at_head":
@@ -117,6 +130,14 @@ const KIND_NAMES: Record<string, string> = {
 
 /** What one way of recognising says by itself, in a word or two: "Combing hair". */
 export const kindName = (kind: string) => KIND_NAMES[kind] ?? upper(kind.replaceAll("_", " "));
+
+/** What was done, as a heading in somebody's memory: "Drinking from a bottle", "Holding a cup". */
+export function doneTitle(kind: string, category: string | null): string {
+  if (kind === "custom") return category ?? "Something taught";
+  if (kind === "drinking" && category) return `Drinking from ${a(category)}`;
+  if (kind === "holding" || kind === "carrying") return `${kindName(kind)} ${a(category)}`;
+  return kindName(kind);
+}
 
 /** What a broad description leaves open. Null for the others. */
 export function leftOpen(kind: ActionKind): string | null {
@@ -190,6 +211,8 @@ export function describeDone(event: MonitorEvent, who: string): string | null {
       return `${who} brought a hand to the mouth`;
     case "hand_at_ear":
       return `${who} held a hand at the ear`;
+    case "hand_on_head":
+      return `${who} held a hand on the head`;
     case "holding":
     case "carrying":
     case "phone_at_ear":

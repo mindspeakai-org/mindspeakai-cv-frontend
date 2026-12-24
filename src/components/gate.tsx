@@ -12,6 +12,7 @@ export const OWNER_PAGES = [
   "/train",
   "/live",
   "/monitor",
+  "/objects",
   "/check",
 ];
 const OPEN_PAGES = ["/join", "/pair"];

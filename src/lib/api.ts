@@ -1,6 +1,7 @@
 import useSWR, { mutate } from "swr";
 import type { Diagnostics } from "./diagnostics";
 import { localDate, type Doorway } from "./human";
+import type { FeedbackEntry, FeedbackSummary, Kinds, NewFeedback } from "./inspector";
 import type {
   Action,
   IdentityStatus,
@@ -106,8 +107,10 @@ export type ActivityVersion = {
     names: string[];
     clips: Record<string, number>; // tested on, by activity,
     recognised: Record<string, number>; // and how many of them were recognised
-    backgrounds: number;
-    false_alarms: number;
+    backgrounds: number; // clips of everyday movement from this home,
+    false_alarms: number; // and how many of them were taken for an activity
+    other_activities?: number; // film clips of other activities, likewise. Older versions have none
+    other_activities_taken?: number;
     tested_on: Report["tested_on"];
   };
 };
@@ -269,9 +272,19 @@ export const videoUrl = (id: number) => `${API}/clips/${id}/video`;
 export const liveUrl = () =>
   new URL(`${API}/live`, window.location.href).href.replace(/^http/, "ws");
 
-export const monitorUrl = (cameraId: string, source: "camera" | "video") => {
+/** `inspect`: for the Object Inspector, which ends monitoring elsewhere only to "takeover". */
+export const monitorUrl = (
+  cameraId: string,
+  source: "camera" | "video",
+  inspect: false | "inspect" | "takeover" = false,
+) => {
   const url = new URL(`${API}/monitor`, window.location.href);
-  url.search = new URLSearchParams({ camera_id: cameraId, source }).toString();
+  url.search = new URLSearchParams({
+    camera_id: cameraId,
+    source,
+    ...(inspect && { inspect: "1" }),
+    ...(inspect === "takeover" && { takeover: "1" }),
+  }).toString();
   return url.href.replace(/^http/, "ws");
 };
 
@@ -290,6 +303,7 @@ export type MonitorStatus = {
     session_id?: string | null;
     room?: RoomState | null;
     tracks?: TrackedPerson[];
+    inspecting?: boolean; // by the Object Inspector, which keeps nothing of it
   } | null;
   // Body pose and face models; missing from a backend that doesn't follow people. problems
   // says why a model is unavailable, by model, in the backend's words.
@@ -395,6 +409,19 @@ export type Presence = {
   }[];
   unidentified: number;
 };
+/** Something somebody did, summed up over every time they were seen doing it. */
+export type Done = {
+  kind: string;
+  category: string | null; // the kind of thing it was done with, or a taught activity's name
+  times: number;
+  seconds: number;
+  usual_seconds: number; // the median
+  hand: "left" | "right" | "both" | null; // the hand it was mostly done with,
+  hand_times: number; // how many times with that hand,
+  hand_known: number; // of those where a hand was told
+  sessions: number;
+  last: number | null; // null for videos, whose times can't be put in order
+};
 export type Memory = {
   person_id: number;
   name: string;
@@ -405,6 +432,7 @@ export type Memory = {
   visits: number;
   seconds: Partial<Record<Posture, number>>;
   observed_seconds: number;
+  actions: Done[]; // what they did, the most often first
   sessions: {
     id: string;
     started_at: number;
@@ -427,6 +455,15 @@ export const saveDoorway = (cameraId: string, box: Doorway) =>
   change("PUT", "/monitor/doorway", { camera_id: cameraId, box });
 export const clearDoorway = (cameraId: string) =>
   change("DELETE", `/monitor/doorway?camera_id=${encodeURIComponent(cameraId)}`);
+
+/** Keeps what somebody made of a recognition in the Object Inspector. No picture is sent. */
+export const addFeedback = (feedback: NewFeedback) =>
+  change<FeedbackEntry>("POST", "/inspector/feedback", feedback);
+export const deleteFeedback = (id: number) => change("DELETE", `/inspector/feedback/${id}`);
+export const deleteAllFeedback = () =>
+  change<{ deleted: number }>("DELETE", "/inspector/feedback");
+export const feedbackFile = (format: "json" | "csv") =>
+  `${API}/inspector/feedback/export?format=${format}`;
 
 const load = <T>(path: string) => request<T>(path);
 
@@ -489,6 +526,12 @@ export const useModel = () =>
   useSWR<ModelStatus>("/model", load, {
     refreshInterval: (model) => (model?.training ? 1000 : 0),
   });
+
+/** Everything that can be recognised. It doesn't change while the backend runs. */
+export const useKinds = () =>
+  useSWR<Kinds>("/inspector/kinds", load, { revalidateOnFocus: false });
+export const useFeedback = () =>
+  useSWR<{ summary: FeedbackSummary; entries: FeedbackEntry[] }>("/inspector/feedback", load);
 
 export const useActivityModels = () => useSWR<ActivityModels>("/activity-models", load);
 

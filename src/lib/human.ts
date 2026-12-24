@@ -2,18 +2,18 @@
  * Words, colours and places for people followed on the Monitor page. Kept free of React so its
  * logic can be tested with plain Node: `pnpm test`.
  */
-import { describeDone } from "./actions.ts";
-import type { FaceSamples, PresentPerson } from "./api.ts";
+import { describeDone, KINDS } from "./actions.ts";
+import type { Done, FaceSamples, PresentPerson } from "./api.ts";
 import {
   placeBox,
   type Detection,
   type IdentityStatus,
   type MonitorEvent,
+  type Observation,
   type Occupancy,
   type Posture,
   type PostureReason,
   type TrackedPerson,
-  type TrackedThing,
 } from "./scene.ts";
 import { BODY, HAND } from "./skeleton.ts";
 
@@ -47,6 +47,29 @@ export function formatDuration(seconds: number | null | undefined): string {
   if (hours > 0) return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
   if (minutes > 0) return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
   return `${rest}s`;
+}
+
+/**
+ * How somebody goes about something they were seen doing: "4 times, usually for about 6s, mostly
+ * with the right hand (3 of 4)". Counted from what is kept, so few times say little, and it says
+ * how many.
+ */
+export function doneWords(done: Done): string {
+  const long = done.usual_seconds < 1 ? "under a second" : formatDuration(done.usual_seconds);
+  const parts = [
+    done.times === 1 ? "Once" : `${done.times} times`,
+    done.times === 1 ? `for ${long}` : `usually for about ${long}`,
+  ];
+  if (done.hand && done.hand_known > 0) {
+    const hand = done.hand === "both" ? "both hands" : `the ${done.hand} hand`;
+    const always = done.hand_times === done.hand_known;
+    parts.push(
+      done.hand_known === 1
+        ? `with ${hand}`
+        : `${always ? "always" : "mostly"} with ${hand} (${done.hand_times} of ${done.hand_known})`,
+    );
+  }
+  return parts.join(", ");
 }
 
 export const POSTURES: Posture[] = [
@@ -295,9 +318,31 @@ export function placeHand(
   return placeSkeleton(seen, frameWidth, frameHeight, mirrored, 0.5, HAND);
 }
 
-/** Things found in a frame that aren't followed, so are only named by their kind. */
-export function unfollowed(objects: Detection[], things: Pick<TrackedThing, "bbox">[]): Detection[] {
+/**
+ * Things found in a frame that aren't followed, so are only named by their kind. One of a kind that
+ * is followed isn't among them: until it is followed, it isn't believed to be there.
+ */
+export function unfollowed({
+  objects,
+  others,
+  object_tracks,
+}: Pick<Observation, "objects" | "others" | "object_tracks">): Detection[] {
+  if (others) return others.map((index) => objects[index]).filter(Boolean);
+  const things = object_tracks.filter((thing) => thing.state !== "no_longer_visible");
   return objects.filter((found) => !things.some((t) => overlap(found.bbox, t.bbox) >= 0.5));
+}
+
+/** What there is in view, by name: the things followed, unless out of sight, and the others. */
+export function namesInView(
+  observation: Pick<Observation, "objects" | "others" | "object_tracks">,
+): string[] {
+  const seen = observation.object_tracks.filter(
+    ({ state }) => state !== "temporarily_lost" && state !== "no_longer_visible",
+  );
+  return [
+    ...seen.map(({ category }) => KINDS[category] ?? category),
+    ...unfollowed(observation).map(({ label }) => label),
+  ];
 }
 
 const DOING: Record<Posture, string> = {

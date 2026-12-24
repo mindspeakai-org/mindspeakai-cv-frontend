@@ -31,6 +31,8 @@ const version = (id: string, more: object = {}) => ({
     recognised: { "Watering plants": 5 },
     backgrounds: 12,
     false_alarms: 0,
+    other_activities: 350,
+    other_activities_taken: 3,
     tested_on: "new sessions",
   },
   ...more,
@@ -169,6 +171,7 @@ test("what was taught is switched on in Monitor by its owner, and off or back ag
   );
   await expect(good).toContainText("Recognised Watering plants in 5 of 6 clips.");
   await expect(good).toContainText("Everyday movement taken for one of them in 0 of 12 clips.");
+  await expect(good).toContainText("Other activities, from films, in 3 of 350 clips.");
   await expect(good.getByRole("button", { name: "Use anyway" })).toHaveCount(0);
 
   // One that failed a check says which, and is only used once that has been thought about

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   CLOSED,
   Recent,
-  countLabels,
+  countNames,
   placeBox,
   readObservation,
   retryDelay,
@@ -44,11 +44,11 @@ test("boxes follow a mirrored preview", () => {
 
 test("objects are counted by kind", () => {
   const found = [box("cup", [0, 0, 1, 1]), box("book", [0, 0, 1, 1]), box("cup", [1, 1, 2, 2])];
-  assert.deepEqual(countLabels(found), [
+  assert.deepEqual(countNames(found.map(({ label }) => label)), [
     ["cup", 2],
     ["book", 1],
   ]);
-  assert.deepEqual(countLabels([]), []);
+  assert.deepEqual(countNames([]), []);
 });
 
 test("recent values give a steady middle", () => {

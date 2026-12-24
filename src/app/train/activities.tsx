@@ -47,8 +47,9 @@ export function ActivitiesInMonitor({ training }: { training: boolean }) {
             <Link href="/monitor" className="text-accent underline">
               Monitor
             </Link>
-            , from how people move and nothing else. Each training adds a version. None is used
-            until you switch it on, and it never decides who somebody is.
+            , from what its video model sees in your clips. They are told apart from your everyday
+            movement and from film clips of other activities. Each training adds a version. None
+            is used until you switch it on, and it never decides who somebody is.
           </p>
         </div>
         {versions.length > 0 && (
@@ -129,6 +130,9 @@ function Version({
           .join(", ")}
         . Everyday movement taken for one of them in {metrics.false_alarms} of{" "}
         {metrics.backgrounds} clips.
+        {metrics.other_activities
+          ? ` Other activities, from films, in ${metrics.other_activities_taken} of ${metrics.other_activities} clips.`
+          : ""}
       </p>
       <p className="text-muted">
         {metrics.tested_on === "new sessions"

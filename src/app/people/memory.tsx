@@ -2,8 +2,15 @@
 
 import { useState } from "react";
 import { ErrorNote, Field, inputStyle } from "@/components/ui";
+import { doneTitle } from "@/lib/actions";
 import { useMemory, usePresence, type Memory, type Person, type Visit } from "@/lib/api";
-import { POSTURE_NAMES, formatDuration, formatEventTime, presenceWords } from "@/lib/human";
+import {
+  POSTURE_NAMES,
+  doneWords,
+  formatDuration,
+  formatEventTime,
+  presenceWords,
+} from "@/lib/human";
 
 const ALWAYS = ["sitting", "standing", "walking", "lying"] as const;
 const SOMETIMES = ["bending", "unknown"] as const;
@@ -86,6 +93,23 @@ function Told({ memory }: { memory: Memory }) {
           </div>
         ))}
       </dl>
+      <h3 className="font-medium">What they did</h3>
+      {memory.actions.length === 0 ? (
+        <p className="text-sm text-muted">Nothing they were seen doing has been recognised yet.</p>
+      ) : (
+        <ul className="space-y-1.5 text-sm" data-testid="memory-actions">
+          {memory.actions.map((done) => (
+            <li key={`${done.kind} ${done.category}`}>
+              <span className="font-medium">{doneTitle(done.kind, done.category)}</span>
+              <span className="text-muted">
+                {" · "}
+                {doneWords(done)}
+                {done.last !== null && ` · last ${when(done.last)}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       <h3 className="font-medium">Sessions</h3>
       <ul className="space-y-3 text-sm">
         {sessions.map((session) => (

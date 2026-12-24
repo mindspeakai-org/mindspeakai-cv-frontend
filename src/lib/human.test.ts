@@ -5,6 +5,7 @@ import {
   describeEvent,
   describeSamples,
   describePostureTimes,
+  doneWords,
   drawnDoorway,
   formatDuration,
   formatEventTime,
@@ -92,6 +93,31 @@ test("durations are as precise as is useful", () => {
   assert.equal(formatDuration(-5), "0s");
   assert.equal(formatDuration(null), "0s");
   assert.equal(formatDuration(Number.NaN), "0s");
+});
+
+test("how somebody goes about something is counted, and says of how many times", () => {
+  const done = {
+    kind: "drinking",
+    category: "cup",
+    times: 4,
+    seconds: 25,
+    usual_seconds: 6.4,
+    hand: "right",
+    hand_times: 3,
+    hand_known: 4,
+    sessions: 2,
+    last: 0,
+  } as const;
+  assert.equal(doneWords(done), "4 times, usually for about 6s, mostly with the right hand (3 of 4)");
+  assert.equal(
+    doneWords({ ...done, hand_times: 4 }),
+    "4 times, usually for about 6s, always with the right hand (4 of 4)",
+  );
+  assert.equal(
+    doneWords({ ...done, times: 1, usual_seconds: 0.4, hand: "both", hand_times: 1, hand_known: 1 }),
+    "Once, for under a second, with both hands",
+  );
+  assert.equal(doneWords({ ...done, hand: null, hand_times: 0, hand_known: 0 }), "4 times, usually for about 6s");
 });
 
 test("postures are told in words", () => {

@@ -248,6 +248,24 @@ test.describe("with the camera allowed", () => {
     });
   }
 
+  test("a camera can be asked for a larger picture", async ({ page }) => {
+    await fakeBackend(page);
+    await start(page);
+    const picture = page.getByTestId("health-picture");
+    await expect(picture).toHaveText(/^\d+ × \d+, \d+ kB$/);
+    // Asked for while it runs: the camera is opened again, and monitoring goes on
+    await page.getByRole("combobox", { name: "Picture", exact: true }).selectOption({ index: 2 });
+    await expect(statusLine(page)).toHaveText("Monitoring. Frames are being analysed.");
+    await expect(picture).toHaveText(/^\d+ × \d+, \d+ kB$/);
+    const asked = await page.evaluate(() =>
+      (window as unknown as { streams: MediaStream[] }).streams
+        .at(-1)!
+        .getVideoTracks()[0]
+        .getConstraints(),
+    );
+    expect(asked.width).toEqual({ exact: 1920 });
+  });
+
   test("what is drawn can be chosen", async ({ page }) => {
     await fakeBackend(page);
     await start(page);
@@ -291,8 +309,8 @@ test.describe("with the camera allowed", () => {
     expect(backend.connections).toBe(2);
     await expect.poll(() => backend.frames).toBeGreaterThan(3);
 
-    await backend.sockets[1].close({ code: 4409, reason: "Monitoring continued elsewhere" });
-    await expect(page.getByText("Monitoring continued in another window.")).toBeVisible();
+    await backend.sockets[1].close({ code: 4409, reason: "The camera is now used by another window" });
+    await expect(page.getByText("The camera is now used by another window.")).toBeVisible();
     await expect(statusLine(page)).toHaveText("Stopped.");
     await page.waitForTimeout(2500);
     expect(backend.connections).toBe(2);
@@ -1015,6 +1033,23 @@ test.describe("following people", () => {
     await page.getByLabel("Skeletons").uncheck();
     await expect.poll(asked).toEqual([false, true, false]);
     await expect(page.locator("[data-skeleton]")).toHaveCount(0);
+  });
+
+  test("what is detected but not believed is neither drawn nor counted", async ({ page }) => {
+    const people = drinking();
+    // Both cups and the couch are of kinds that are followed: two are, and one cup isn't yet
+    const following = {
+      ...people,
+      observe: (frame: Frame) => ({ ...people.observe(frame), others: [] }),
+    };
+    await fakeBackend(page, OWNER, following);
+    await start(page);
+    const overlay = page.getByTestId("overlay");
+    await expect(overlay.locator("[data-thing='sofa_01']")).toBeVisible();
+    await expect(overlay.locator("[data-category='objects']:not([data-thing])")).toHaveCount(0);
+    // The cup out of sight is remembered, and not in view
+    await expect(page.getByTestId("count-objects")).toHaveText("2");
+    await expect(page.getByTestId("object-kinds")).toHaveText(/bottle\s*1\s*sofa\s*1/);
   });
 
   test("a card for each person: what they do, for how long, and who they are", async ({

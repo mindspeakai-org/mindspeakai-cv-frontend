@@ -16,6 +16,7 @@ const LINKS = [
   ["/train", "Train"],
   ["/live", "Live"],
   ["/monitor", "Monitor"],
+  ["/objects", "Object Inspector"],
   ["/check", "Check"],
 ] as const;
 
@@ -34,7 +35,7 @@ export function Nav() {
               <Link
                 href={href}
                 aria-current={current ? "page" : undefined}
-                className={`block border-b-2 py-3.5 text-sm font-medium ${
+                className={`block whitespace-nowrap border-b-2 py-3.5 text-sm font-medium ${
                   current
                     ? "border-accent text-ink"
                     : "border-transparent text-muted hover:text-ink"
